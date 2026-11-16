@@ -1,0 +1,305 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { Command } from 'commander';
+import { VM_USER, SETUP_DIR, BASE_DISK, RENDER_NODE, renderNodeAvailable } from '../config.js';
+import {
+  agentExists, readAgentJson, agentEnvPath, agentKeyPath,
+  pidfilePath, monitorSockPath,
+} from '../registry.js';
+import {
+  isRunning, readPid, killPid, startVm, waitForShutdown,
+  qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
+} from '../vm.js';
+import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
+import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
+import type { Graphics } from '../vm.js';
+
+// ── Shared helpers ───────────────────────────────────────────────────────────
+
+/** Point the ssh helpers at this agent's key before any remote call. */
+function useAgentKey(name: string): void {
+  setSshKey(agentKeyPath(name));
+}
+
+function syncAgentEnv(name: string): boolean {
+  const envFile = agentEnvPath(name);
+  if (!fs.existsSync(envFile)) return true;
+
+  const { ssh_port } = readAgentJson(name);
+  if (!waitForSsh(ssh_port, VM_USER, 30, 2)) {
+    if (!isJsonMode()) process.stderr.write(`  Warning: could not reach '${name}' to sync agent .env\n`);
+    return false;
+  }
+  return scpTo(ssh_port, VM_USER, envFile, '/home/omarchy/agent.env', { silent: true });
+}
+
+function restartServiceInVm(name: string): void {
+  const { ssh_port } = readAgentJson(name);
+  sshRun(ssh_port, VM_USER, 'sudo systemctl restart open-computer', { silent: true });
+}
+
+export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Graphics } = {}): boolean {
+  if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+  useAgentKey(name);
+
+  const agent = readAgentJson(name);
+  const { disk, ssh_port, vnc_display, app_port } = agent;
+  const graphics: Graphics = opts.graphics ?? 'gl';
+
+  if (graphics === 'gl' && !renderNodeAvailable()) {
+    jsonErr(
+      `No render node at ${RENDER_NODE}, so a Hyprland guest would scan out black.\n` +
+      `Install a GPU driver with a render node, or pass --graphics vnc.`,
+    );
+  }
+  if (!fs.existsSync(BASE_DISK)) jsonErr("Base image missing. Run 'open-computer base fetch'.");
+
+  const pubkey = fs.readFileSync(`${agentKeyPath(name)}.pub`, 'utf8');
+  const ok = startVm({
+    disk,
+    sshPort: ssh_port,
+    appPort: app_port,
+    pidFile: pidfilePath(name),
+    monitorSock: monitorSockPath(name),
+    credential: credentialPayload(pubkey),
+    graphics,
+    vncDisplay: vnc_display,
+    dev: opts.dev ?? false,
+  });
+
+  if (ok) {
+    // The guest's first boot can restart sshd after it has already accepted a
+    // connection, so a single attempt races. Wait for a real session before
+    // reporting the agent as up.
+    if (!waitForSsh(ssh_port, VM_USER, 90, 1) && !isJsonMode()) {
+      process.stderr.write(`  Warning: '${name}' booted but SSH is not answering yet.\n`);
+    }
+  }
+
+  if (ok && fs.existsSync(agentEnvPath(name))) {
+    syncAgentEnv(name);
+    restartServiceInVm(name);
+  }
+
+  return ok;
+}
+
+// ── Command registrations ────────────────────────────────────────────────────
+
+export function registerControlCommands(program: Command): void {
+  program
+    .command('up <name>')
+    .description('Start an agent')
+    .option('--dev', 'Mount services/ via 9p (dev mode)')
+    .option('--graphics <mode>', 'gl | vnc | none', 'gl')
+    .action((name: string, opts: { dev?: boolean; graphics?: Graphics }) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+      const agent = readAgentJson(name);
+      const graphics: Graphics = opts.graphics ?? 'gl';
+
+      if (!isJsonMode()) {
+        info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics}] ` +
+          `(SSH :${agent.ssh_port}, Desktop http://localhost:${agent.app_port}) ===`);
+      }
+
+      const ok = execUpCommand(name, { dev: opts.dev ?? false, graphics });
+
+      if (isJsonMode()) {
+        const pid = readPid(pidfilePath(name));
+        jsonOk({
+          name, ssh_port: agent.ssh_port, app_port: agent.app_port,
+          desktop_url: `http://localhost:${agent.app_port}`,
+          dev: opts.dev ?? false, graphics,
+          ...(pid !== null ? { pid } : {}),
+        });
+      } else if (!ok) {
+        process.exit(1);
+      }
+    });
+
+  program
+    .command('down <name>')
+    .description('Graceful shutdown')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+
+      const pf = pidfilePath(name);
+      const { ssh_port } = readAgentJson(name);
+
+      if (!isRunning(pf)) {
+        fs.rmSync(pf, { force: true });
+        if (isJsonMode()) jsonOk({ name, was_running: false });
+        else info(`Agent '${name}' is not running.`);
+        return;
+      }
+
+      waitForShutdown(pf, monitorSockPath(name), ssh_port);
+      if (isJsonMode()) jsonOk({ name, was_running: true });
+    });
+
+  program
+    .command('kill <name>')
+    .description('Force-stop a running agent')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+
+      const pf = pidfilePath(name);
+      if (!isRunning(pf)) {
+        fs.rmSync(pf, { force: true });
+        if (isJsonMode()) jsonOk({ name, was_running: false });
+        else info(`Agent '${name}' is not running.`);
+        return;
+      }
+
+      killPid(pf);
+      removeMonitorSock(monitorSockPath(name));
+      if (isJsonMode()) jsonOk({ name, was_running: true });
+      else info(`Killed agent '${name}'.`);
+    });
+
+  program
+    .command('restart <name>')
+    .description('Restart the open-computer service inside the agent')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+
+      if (!isRunning(pidfilePath(name))) jsonErr(`Agent '${name}' is not running.`);
+      if (!isJsonMode()) info(`Restarting open-computer service on '${name}'...`);
+
+      syncAgentEnv(name);
+      restartServiceInVm(name);
+
+      if (isJsonMode()) jsonOk({ name });
+      else info('Service restarted.');
+    });
+
+  program
+    .command('compact <name>')
+    .description("Shrink an agent's overlay (fstrim + qcow2 recompress)")
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+
+      const agent = readAgentJson(name);
+      const pf = pidfilePath(name);
+      const before = fileSize(agent.disk);
+
+      if (isRunning(pf)) {
+        if (!isJsonMode()) info(`Zeroing free space inside '${name}'...`);
+        sshRun(agent.ssh_port, VM_USER,
+          'sudo fstrim -av 2>/dev/null || (sudo dd if=/dev/zero of=/tmp/zero bs=1M 2>/dev/null; sudo rm -f /tmp/zero)',
+          { silent: true });
+        if (!isJsonMode()) info(`Shutting down '${name}'...`);
+        waitForShutdown(pf, monitorSockPath(name), agent.ssh_port);
+      }
+
+      if (!isJsonMode()) info('Compacting disk...');
+      const tmp = `${agent.disk}.tmp`;
+      try {
+        if (!qemuImgConvert(agent.disk, tmp, BASE_DISK)) {
+          try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+          jsonErr('qemu-img convert failed — disk unchanged');
+        }
+        fs.renameSync(tmp, agent.disk);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        throw err;
+      }
+
+      const after = fileSize(agent.disk);
+      if (isJsonMode()) jsonOk({ name, before_bytes: before, after_bytes: after });
+      else info(`Compacted '${name}': ${formatBytes(before)} → ${formatBytes(after)}`);
+    });
+
+  program
+    .command('status <name>')
+    .description('Check if an agent is running')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+
+      const agent = readAgentJson(name);
+      const pf = pidfilePath(name);
+
+      if (isRunning(pf)) {
+        const pid = readPid(pf);
+        if (isJsonMode()) {
+          jsonOk({
+            name, status: 'running', pid,
+            ssh_port: agent.ssh_port, app_port: agent.app_port,
+            desktop_url: `http://localhost:${agent.app_port}`,
+          });
+        } else {
+          info(`Agent '${name}' is running (pid ${pid}).`);
+          info(`  SSH:      localhost:${agent.ssh_port}`);
+          info(`  Desktop:  http://localhost:${agent.app_port}`);
+        }
+      } else {
+        fs.rmSync(pf, { force: true });
+        if (isJsonMode()) {
+          jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port });
+        } else {
+          info(`Agent '${name}' is stopped.`);
+        }
+      }
+    });
+
+  program
+    .command('ssh <name> [cmd...]')
+    .description('SSH into an agent')
+    .action((name: string, cmd: string[]) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+
+      const { ssh_port } = readAgentJson(name);
+
+      if (isJsonMode()) {
+        if (cmd.length > 0) {
+          const { output } = sshRun(ssh_port, VM_USER, cmd.join(' '), { silent: true });
+          jsonOk({ name, output });
+        } else {
+          jsonOk({ name, ssh_port, ssh_user: VM_USER, ssh_host: 'localhost', key: agentKeyPath(name) });
+        }
+        return;
+      }
+
+      sshInteractive(ssh_port, VM_USER, cmd.length > 0 ? cmd.join(' ') : undefined);
+    });
+
+  program
+    .command('vnc <name>')
+    .description('Print the VNC endpoint for an agent')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      const { vnc_port } = readAgentJson(name);
+      const url = `vnc://localhost:${vnc_port}`;
+      if (isJsonMode()) jsonOk({ name, vnc_url: url });
+      else info(url);
+    });
+
+  program
+    .command('provision <name>')
+    .description('Re-run master/setup/provision.sh on a running agent')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+
+      const { ssh_port } = readAgentJson(name);
+      if (!isJsonMode()) info(`=== Provisioning '${name}' ===`);
+
+      scpTo(ssh_port, VM_USER, path.join(SETUP_DIR, 'provision.sh'), '/tmp/provision.sh', { silent: true });
+      for (const f of ['a11y-harvest.py', 'a11y-action.py', 'curl-wrapper.sh']) {
+        scpTo(ssh_port, VM_USER, path.join(SETUP_DIR, f), `/tmp/${f}`, { silent: true });
+      }
+      const run = sshRun(ssh_port, VM_USER, 'chmod +x /tmp/provision.sh && sudo /tmp/provision.sh', { silent: true });
+      if (!run.ok) {
+        process.stderr.write(run.output);
+        jsonErr('Provisioning failed (see output above).');
+      }
+
+      if (isJsonMode()) jsonOk({ name });
+      else info('Provisioning complete.');
+    });
+}

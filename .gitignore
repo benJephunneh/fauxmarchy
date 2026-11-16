@@ -1,0 +1,5 @@
+node_modules/
+dist/
+agents/
+master/base_image/*.qcow2
+master/unpacked/

@@ -1,0 +1,86 @@
+import * as path from 'path';
+import * as fs from 'fs';
+
+// This fork targets one thing: an Omarchy guest on a Linux/KVM host. The
+// upstream matrix (macOS HVF, Windows WHPX, aarch64 guests, EFI pflash, a
+// bundled QEMU) is deliberately gone — the guest image boots its own kernel
+// directly, so no bootloader or firmware is involved.
+export const ROOT = path.resolve(__dirname, '..', '..');
+
+// ── Where the golden image and the agent overlays live ───────────────────────
+
+export const BASE_DIR =
+  process.env.OPEN_COMPUTER_BASE_DIR ?? path.join(ROOT, 'master', 'base_image');
+export const UNPACKED_DIR =
+  process.env.OPEN_COMPUTER_UNPACKED_DIR ?? path.join(ROOT, 'master', 'unpacked');
+export const AGENTS_DIR =
+  process.env.OPEN_COMPUTER_AGENTS_DIR ?? path.join(ROOT, 'agents');
+
+export const SETUP_DIR = path.join(ROOT, 'master', 'setup');
+export const SERVICE_DIR = path.join(ROOT, 'services');
+
+export const BASE_DISK = path.join(BASE_DIR, 'base.qcow2');
+/** Records what was downloaded: version, sha256, and the unpacked kernel files. */
+export const BASE_MANIFEST = path.join(BASE_DIR, 'base.json');
+
+export const KERNEL_FILES = ['vmlinuz', 'initrd', 'cmdline'] as const;
+
+// ── Guest image source ───────────────────────────────────────────────────────
+// Omarchy publishes a preinstalled qcow2 per release next to the ISO, plus an
+// `unpacked/` folder holding the kernel, initramfs and cmdline that image
+// boots with. Downloading that beats installing the ISO through a VNC console.
+
+export const OMARCHY_CHANNEL = process.env.OPEN_COMPUTER_CHANNEL ?? 'stable';
+export const OMARCHY_MANIFEST_URL =
+  `https://nightly.omarchy.org/${OMARCHY_CHANNEL}/latest.json`;
+
+// ── VM shape ─────────────────────────────────────────────────────────────────
+
+export const CPUS = 4;
+export const RAM = '6G';
+export const DISK_SIZE = '40G';
+
+// The published Omarchy image ships this account. Provisioning keeps it, so
+// every path in the service layer matches what the image already has.
+export const VM_USER = 'omarchy';
+export const VM_HOME = `/home/${VM_USER}`;
+export const VM_AGENT_ENV = `${VM_HOME}/agent.env`;
+
+// ── Port allocation ──────────────────────────────────────────────────────────
+
+export const SSH_PORT_BASE = 2222;
+export const VNC_DISPLAY_BASE = 10;
+export const APP_PORT_BASE = 9800;
+
+// ── Graphics ─────────────────────────────────────────────────────────────────
+// virgl is mandatory for a working Hyprland guest: plain virtio-gpu scans out
+// black and deadlocks wlr-screencopy. Failing loudly beats a black desktop.
+
+export const RENDER_NODE =
+  process.env.OPEN_COMPUTER_RENDER_NODE ?? '/dev/dri/renderD128';
+
+export function renderNodeAvailable(node: string = RENDER_NODE): boolean {
+  return fs.existsSync(node);
+}
+
+export function resolveQemuBinary(): string {
+  return 'qemu-system-x86_64';
+}
+
+export function resolveQemuImgBinary(): string {
+  return 'qemu-img';
+}
+
+export function kernelPath(file: (typeof KERNEL_FILES)[number], dir: string = UNPACKED_DIR): string {
+  return path.join(dir, file);
+}
+
+export function kernelFilesPresent(dir: string = UNPACKED_DIR): boolean {
+  return KERNEL_FILES.every((f) => {
+    try {
+      return fs.statSync(kernelPath(f, dir)).size > 0;
+    } catch {
+      return false;
+    }
+  });
+}

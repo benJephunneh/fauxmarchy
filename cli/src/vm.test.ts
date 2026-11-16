@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
+} from './vm.js';
+
+// These lock in the three things that silently "work" while producing a
+// unusable guest: no virgl, no keyboard, and a guest disk booted through
+// firmware instead of its own kernel.
+
+function kernelFixture(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-'));
+  fs.writeFileSync(path.join(dir, 'vmlinuz'), 'kernel');
+  fs.writeFileSync(path.join(dir, 'initrd'), 'initrd');
+  fs.writeFileSync(path.join(dir, 'cmdline'), 'root=PARTUUID=abc rootflags=subvol=@ rw\n');
+  return dir;
+}
+
+test('buildMachineArgs: q35 + KVM + host passthrough, no platform matrix', () => {
+  assert.deepEqual(buildMachineArgs(), ['-machine', 'q35', '-accel', 'kvm', '-cpu', 'host']);
+});
+
+test('graphicsArgs: gl uses virtio-vga-gl with an explicit render node', () => {
+  assert.deepEqual(
+    graphicsArgs('gl', 0, '/dev/dri/renderD128'),
+    ['-device', 'virtio-vga-gl', '-display', 'egl-headless,rendernode=/dev/dri/renderD128'],
+  );
+});
+
+test('graphicsArgs: vnc exposes QEMU VNC one above the base display', () => {
+  assert.deepEqual(
+    graphicsArgs('vnc', 3),
+    ['-device', 'virtio-vga', '-vnc', '127.0.0.1:5903'],
+  );
+});
+
+test('inputDeviceArgs: a real keyboard is always present', () => {
+  const args = inputDeviceArgs();
+  assert.ok(args.includes('usb-kbd'), 'without usb-kbd, focus and typing silently no-op');
+  assert.ok(args.includes('usb-tablet'));
+  assert.ok(args.includes('qemu-xhci'));
+});
+
+test('credentialPayload: decodes to ssh key plus passwordless sudo', () => {
+  const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY agent@test';
+  const decoded = Buffer.from(credentialPayload(pub, 'omarchy', '/home/omarchy'), 'base64').toString('utf8');
+  assert.match(decoded, /d \/home\/omarchy\/\.ssh 0700 omarchy omarchy -/);
+  assert.match(decoded, /f\+ \/home\/omarchy\/\.ssh\/authorized_keys 0600 omarchy omarchy - ssh-ed25519 /);
+  assert.match(decoded, /f\+ \/etc\/sudoers\.d\/99-agent 0440 root root - omarchy ALL=\(ALL\) NOPASSWD:ALL/);
+});
+
+test('credentialPayload: refuses anything that is not a public key', () => {
+  assert.throws(() => credentialPayload('not-a-key'), /expected an ssh public key/);
+});
+
+test('buildQemuArgs: boots the image kernel, no firmware, no ISO', () => {
+  const kernelDir = kernelFixture();
+  const args = buildQemuArgs({
+    disk: '/tmp/disk.qcow2',
+    sshPort: 2222,
+    appPort: 9800,
+    pidFile: '/tmp/qemu.pid',
+    monitorSock: '/tmp/mon.sock',
+    credential: 'Zm9v',
+    graphics: 'gl',
+    kernelDir,
+  });
+
+  assert.ok(args.includes('-kernel'));
+  assert.ok(args.includes('-initrd'));
+  assert.ok(args.includes('-append'));
+  assert.ok(!args.includes('-drive') || !args.join(' ').includes('if=pflash'),
+    'the guest boots its own kernel, so there must be no pflash firmware');
+  assert.ok(!args.join(' ').includes('media=cdrom'));
+
+  const netdev = args[args.indexOf('-netdev') + 1];
+  assert.match(netdev, /hostfwd=tcp:127\.0\.0\.1:2222-:22/);
+  assert.match(netdev, /hostfwd=tcp:127\.0\.0\.1:9800-:8080/);
+
+  const smbios = args[args.indexOf('-smbios') + 1];
+  assert.match(smbios, /io\.systemd\.credential\.binary:tmpfiles\.extra=Zm9v/);
+});
+
+test('buildQemuArgs: dev mode mounts services/ over 9p', () => {
+  const kernelDir = kernelFixture();
+  const args = buildQemuArgs({
+    disk: '/tmp/disk.qcow2',
+    sshPort: 2222,
+    pidFile: '/tmp/qemu.pid',
+    monitorSock: '/tmp/mon.sock',
+    credential: 'Zm9v',
+    graphics: 'none',
+    dev: true,
+    kernelDir,
+  });
+  assert.ok(args.join(' ').includes('mount_tag=open_computer_service'));
+});

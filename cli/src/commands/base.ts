@@ -1,0 +1,264 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
+import { spawnSync } from 'child_process';
+import { Command } from 'commander';
+import {
+  BASE_DIR, BASE_DISK, BASE_MANIFEST, UNPACKED_DIR, KERNEL_FILES, SETUP_DIR,
+  VM_USER, SSH_PORT_BASE, APP_PORT_BASE, OMARCHY_MANIFEST_URL,
+  kernelFilesPresent, renderNodeAvailable, RENDER_NODE,
+} from '../config.js';
+import {
+  isRunning, readPid, killPid, startVm, waitForShutdown,
+  qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
+} from '../vm.js';
+import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
+import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
+import { basePidfile, baseMonitorSock } from '../registry.js';
+
+const BASE_SSH_PORT = SSH_PORT_BASE - 1;
+const BASE_APP_PORT = APP_PORT_BASE - 1;
+const BASE_KEY = path.join(BASE_DIR, 'id_ed25519');
+
+interface OmarchyManifest {
+  version: string;
+  channel: string;
+  omarchy_version: string;
+  vm: { url: string; sha256: string; size: number; unpacked: string };
+}
+
+function ensureBaseKey(): void {
+  fs.mkdirSync(BASE_DIR, { recursive: true });
+  if (!fs.existsSync(BASE_KEY)) {
+    const r = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'base', '-f', BASE_KEY]);
+    if (r.status !== 0) jsonErr('ssh-keygen failed while creating the base-image key.');
+  }
+  setSshKey(BASE_KEY);
+}
+
+function baseCredential(): string {
+  ensureBaseKey();
+  return credentialPayload(fs.readFileSync(`${BASE_KEY}.pub`, 'utf8'));
+}
+
+function sha256(file: string): string {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  const buf = Buffer.alloc(1 << 20);
+  let read = 0;
+  while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+    hash.update(buf.subarray(0, read));
+  }
+  fs.closeSync(fd);
+  return hash.digest('hex');
+}
+
+export function registerBaseCommand(program: Command): void {
+  const base = program.command('base').description('Golden image management');
+
+  // Downloading the published preinstalled qcow2 replaces upstream's
+  // "boot an ISO and click through the installer in VNC" step entirely.
+  base
+    .command('fetch')
+    .description('Download the pinned Omarchy guest image and its kernel')
+    .option('--force', 'Re-download even if the image is present')
+    .option('--manifest <url>', 'Override the channel manifest URL')
+    .action(async (opts: { force?: boolean; manifest?: string }) => {
+      const url = opts.manifest ?? OMARCHY_MANIFEST_URL;
+      const manifest = JSON.parse(spawnSync('curl', ['-fsSL', url], { encoding: 'utf8' }).stdout || '{}') as OmarchyManifest;
+      if (!manifest.vm?.url || !manifest.vm?.sha256) {
+        jsonErr(`Could not read a VM image from ${url}`);
+      }
+
+      fs.mkdirSync(BASE_DIR, { recursive: true });
+      fs.mkdirSync(UNPACKED_DIR, { recursive: true });
+
+      const haveImage = fs.existsSync(BASE_DISK) && !opts.force;
+      if (haveImage) {
+        info(`Image already present: ${BASE_DISK}`);
+      } else {
+        const part = `${BASE_DISK}.part`;
+        info(`Downloading Omarchy ${manifest.version} (${formatBytes(manifest.vm.size)})...`);
+        const dl = spawnSync('curl', ['-fL', '--retry', '3', '-o', part, manifest.vm.url], { stdio: 'inherit' });
+        if (dl.status !== 0) jsonErr(`Download failed: ${manifest.vm.url}`);
+
+        info('  Verifying sha256...');
+        const actual = sha256(part);
+        if (actual !== manifest.vm.sha256) {
+          fs.rmSync(part, { force: true });
+          jsonErr(`Checksum mismatch\n  expected ${manifest.vm.sha256}\n  actual   ${actual}`);
+        }
+        fs.renameSync(part, BASE_DISK);
+      }
+
+      for (const file of [...KERNEL_FILES, 'SHA256SUMS']) {
+        const dest = path.join(UNPACKED_DIR, file);
+        if (fs.existsSync(dest) && !opts.force) continue;
+        const dl = spawnSync('curl', ['-fsSL', '-o', dest, `${manifest.vm.unpacked}${file}`], { stdio: 'inherit' });
+        if (dl.status !== 0) jsonErr(`Failed to fetch unpacked/${file}`);
+      }
+      if (!kernelFilesPresent(UNPACKED_DIR)) {
+        jsonErr(`Kernel files incomplete in ${UNPACKED_DIR} (need ${KERNEL_FILES.join(', ')})`);
+      }
+
+      const record = {
+        version: manifest.version,
+        channel: manifest.channel,
+        omarchy_version: manifest.omarchy_version,
+        image_url: manifest.vm.url,
+        image_sha256: manifest.vm.sha256,
+        image_bytes: fileSize(BASE_DISK),
+        fetched_at: new Date().toISOString(),
+      };
+      fs.writeFileSync(BASE_MANIFEST, JSON.stringify(record, null, 2) + '\n');
+
+      if (isJsonMode()) {
+        jsonOk({ ...record, image: BASE_DISK, unpacked: UNPACKED_DIR });
+      } else {
+        info(`Ready: ${BASE_DISK} (${formatBytes(record.image_bytes)})`);
+        info(`Kernel: ${UNPACKED_DIR}`);
+      }
+    });
+
+  base
+    .command('up')
+    .description('Start the base image for provisioning')
+    .option('--graphics <mode>', 'gl | vnc | none', 'gl')
+    .action((opts: { graphics: 'gl' | 'vnc' | 'none' }) => {
+      ensureBaseKey();
+      if (!fs.existsSync(BASE_DISK)) jsonErr("No base image. Run 'open-computer base fetch' first.");
+      if (!kernelFilesPresent()) jsonErr(`Kernel files missing in ${UNPACKED_DIR}.`);
+      if (opts.graphics === 'gl' && !renderNodeAvailable()) {
+        jsonErr(`no render node at ${RENDER_NODE}; Hyprland needs virgl. Use --graphics vnc only if you know the guest is fine without a desktop.`);
+      }
+      info(`=== Starting base image (SSH :${BASE_SSH_PORT}) ===`);
+      startVm({
+        disk: BASE_DISK,
+        sshPort: BASE_SSH_PORT,
+        appPort: BASE_APP_PORT,
+        pidFile: basePidfile(),
+        monitorSock: baseMonitorSock(),
+        credential: baseCredential(),
+        graphics: opts.graphics,
+      });
+    });
+
+  base
+    .command('ssh [cmd...]')
+    .description('SSH into the base image')
+    .action((cmd: string[]) => {
+      ensureBaseKey();
+      if (cmd.length > 0) sshInteractive(BASE_SSH_PORT, VM_USER, cmd.join(' '));
+      else sshInteractive(BASE_SSH_PORT, VM_USER);
+    });
+
+  base
+    .command('provision')
+    .description('Run master/setup/provision.sh on the base image (Omarchy)')
+    .action(() => {
+      ensureBaseKey();
+      info('=== Provisioning base image ===');
+      if (!waitForSsh(BASE_SSH_PORT, VM_USER, 60, 3)) {
+        jsonErr('SSH not reachable. Is the base image running? Try: open-computer base up');
+      }
+      info('  Copying provisioning files...');
+      scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, 'provision.sh'), '/tmp/provision.sh');
+      for (const f of ['a11y-harvest.py', 'a11y-action.py', 'curl-wrapper.sh']) {
+        scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, f), `/tmp/${f}`);
+      }
+      const run = sshRun(BASE_SSH_PORT, VM_USER,
+        'chmod +x /tmp/provision.sh && sudo /tmp/provision.sh', { silent: true });
+      if (!run.ok) {
+        process.stderr.write(run.output);
+        jsonErr('Provisioning failed (see output above).');
+      }
+      if (isJsonMode()) jsonOk({ ok: true });
+      else info('Provisioning complete.');
+    });
+
+  base
+    .command('compact')
+    .description('Shrink the base image (fstrim + qcow2 recompress)')
+    .action(() => {
+      ensureBaseKey();
+      const pf = basePidfile();
+      const sock = baseMonitorSock();
+      const before = fileSize(BASE_DISK);
+
+      if (isRunning(pf)) {
+        info('=== Zeroing free space inside the guest ===');
+        sshRun(BASE_SSH_PORT, VM_USER,
+          'sudo fstrim -av 2>/dev/null || (sudo dd if=/dev/zero of=/tmp/zero bs=1M 2>/dev/null; sudo rm -f /tmp/zero)',
+          { silent: true });
+        info('  Shutting down...');
+        waitForShutdown(pf, sock, BASE_SSH_PORT);
+      } else {
+        info('Base image is not running — compacting offline.');
+      }
+
+      const tmp = `${BASE_DISK}.tmp`;
+      qemuImgConvert(BASE_DISK, tmp);
+      fs.renameSync(tmp, BASE_DISK);
+
+      const after = fileSize(BASE_DISK);
+      if (isJsonMode()) jsonOk({ before_bytes: before, after_bytes: after });
+      else {
+        info(`  Before: ${formatBytes(before)}`);
+        info(`  After:  ${formatBytes(after)}`);
+      }
+    });
+
+  base
+    .command('down')
+    .description('Shut down the base image gracefully')
+    .action(() => {
+      ensureBaseKey();
+      const pf = basePidfile();
+      if (!isRunning(pf)) {
+        info('Base image is not running.');
+        fs.rmSync(pf, { force: true });
+        return;
+      }
+      waitForShutdown(pf, baseMonitorSock(), BASE_SSH_PORT);
+    });
+
+  base
+    .command('kill')
+    .description('Force-kill the base image')
+    .action(() => {
+      const pf = basePidfile();
+      if (!isRunning(pf)) {
+        info('Base image is not running.');
+        fs.rmSync(pf, { force: true });
+        return;
+      }
+      killPid(pf);
+      removeMonitorSock(baseMonitorSock());
+      info('Base image killed.');
+    });
+
+  base
+    .command('status')
+    .description('Base image state and provenance')
+    .action(() => {
+      const pf = basePidfile();
+      const running = isRunning(pf);
+      const pid = running ? readPid(pf) : undefined;
+      let manifest: unknown = null;
+      try {
+        manifest = JSON.parse(fs.readFileSync(BASE_MANIFEST, 'utf8'));
+      } catch { /* no manifest yet */ }
+
+      if (isJsonMode()) {
+        jsonOk({ status: running ? 'running' : 'stopped', pid, manifest });
+        return;
+      }
+      info(`Base image: ${running ? `running (pid ${pid})` : 'stopped'}`);
+      if (manifest) {
+        const m = manifest as { version?: string; omarchy_version?: string; image_bytes?: number };
+        info(`  Omarchy ${m.version} (${m.omarchy_version}), ${formatBytes(m.image_bytes ?? 0)}`);
+      } else {
+        info('  No manifest — run: open-computer base fetch');
+      }
+    });
+}
