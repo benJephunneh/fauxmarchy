@@ -14,7 +14,7 @@ import {
 } from '../vm.js';
 import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
-import { basePidfile, baseMonitorSock } from '../registry.js';
+import { basePidfile, baseMonitorSock, listAgents, pidfilePath } from '../registry.js';
 
 const BASE_SSH_PORT = SSH_PORT_BASE - 1;
 const BASE_APP_PORT = APP_PORT_BASE - 1;
@@ -132,6 +132,12 @@ export function registerBaseCommand(program: Command): void {
         jsonErr(`no render node at ${RENDER_NODE}; Hyprland needs virgl. Use --graphics vnc only if you know the guest is fine without a desktop.`);
       }
       info(`=== Starting base image (SSH :${BASE_SSH_PORT}) ===`);
+      // Overlays take a read lock on the backing file, so QEMU refuses a
+      // writable base image while any agent is up. Say which ones.
+      const running = listAgents().filter((n) => isRunning(pidfilePath(n)));
+      if (running.length > 0) {
+        jsonErr(`Stop these agents first, their overlays lock the base image: ${running.join(', ')}`);
+      }
       startVm({
         disk: BASE_DISK,
         sshPort: BASE_SSH_PORT,

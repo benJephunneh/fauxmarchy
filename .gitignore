@@ -1,5 +1,6 @@
+master/base_image/*.qcow2
+master/base_image/id_ed25519*
+master/unpacked/
+agents/
 node_modules/
 dist/
-agents/
-master/base_image/*.qcow2
-master/unpacked/

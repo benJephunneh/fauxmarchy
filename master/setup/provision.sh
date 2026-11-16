@@ -1,364 +1,360 @@
 #!/bin/bash
+# Provision the published Omarchy image into an agent guest.
 #
-# Provision a minimal Debian ARM64 VM with:
-#   - XFCE desktop
-#   - Chromium with CDP (remote debugging)
-#   - Python 3 + Node.js 22
-#   - pi.dev coding agent + custom extensions
+# Run as root inside the guest. Idempotent: safe to re-run on a running agent
+# or against the golden image.
 #
-# Run as root inside the VM.
-
+# What it does:
+#   1. makes the account passwordless-sudo
+#   2. installs the runtime the interface service and the stream need
+#   3. strips the desktop's consumer surface: snapshots, auto-update, idle,
+#      lock, status bar, notifications, plymouth
+#   4. turns on the accessibility bridge, without which the agent sees an
+#      empty desktop
+#   5. configures Chromium for CDP and the stream for the browser
 set -euo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "This script must be run as root. Try: su -c '/tmp/provision.sh'"
-    exit 1
-fi
-
-export DEBIAN_FRONTEND=noninteractive
-export PATH="/usr/sbin:/usr/local/sbin:/sbin:$PATH"
+USER_NAME="${REAL_USER:-omarchy}"
+HOME_DIR="/home/${USER_NAME}"
+UID_NUM="$(id -u "$USER_NAME")"
+XDG="/run/user/${UID_NUM}"
 
 log() { echo "==> $*"; }
 
-# ---------- bootstrap sudo + passwordless agent ----------
-REAL_USER="${REAL_USER:-$(logname 2>/dev/null || echo "agent")}"
-
-log "Installing sudo and making system passwordless"
-apt-get update
-apt-get install -y sudo
-usermod -aG sudo "$REAL_USER"
-echo "$REAL_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/$REAL_USER"
-chmod 440 "/etc/sudoers.d/$REAL_USER"
-
-passwd -d "$REAL_USER"
-passwd -d root
-
-mkdir -p /etc/pam.d
-sed -i 's/^auth.*pam_unix.so.*/auth sufficient pam_permit.so/' /etc/pam.d/login 2>/dev/null || true
-sed -i 's/^auth.*pam_unix.so.*/auth sufficient pam_permit.so/' /etc/pam.d/su 2>/dev/null || true
-
-log "Configuring passwordless SSH"
-sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-sed -i 's/^#*PermitEmptyPasswords.*/PermitEmptyPasswords yes/' /etc/ssh/sshd_config
-sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-sed -i 's/pam_unix.so/pam_unix.so nullok/' /etc/pam.d/common-auth 2>/dev/null || true
-sed -i 's/pam_unix.so/pam_unix.so nullok/' /etc/pam.d/sshd 2>/dev/null || true
-systemctl restart sshd 2>/dev/null || true
-
-# ---------- system update ----------
-log "Updating system packages"
-apt-get update
-apt-get upgrade -y
-
-# ---------- XFCE desktop ----------
-log "Installing XFCE desktop (minimal)"
-apt-get install -y --no-install-recommends \
-    xfce4 \
-    xfce4-terminal \
-    xfce4-whiskermenu-plugin \
-    mousepad \
-    lightdm \
-    lightdm-gtk-greeter \
-    dbus-x11 \
-    xorg \
-    fonts-dejavu-core
-
-systemctl set-default graphical.target
-systemctl enable lightdm
-
-# ---------- Chromium ----------
-log "Installing Chromium"
-apt-get install -y --no-install-recommends chromium
-
-# ---------- core dev tools ----------
-log "Installing core dev tools"
-apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
-    curl \
-    wget \
-    unzip \
-    jq \
-    htop \
-    tmux \
-    vim \
-    openssh-server \
-    ca-certificates \
-    gnupg \
-    lsb-release \
-    sqlite3
-
-# ---------- Python ----------
-log "Installing Python"
-apt-get install -y --no-install-recommends python3 python3-pip python3-venv
-ln -sf /usr/bin/python3 /usr/local/bin/python
-
-# ---------- Node.js 22 via NodeSource ----------
-log "Installing Node.js 22"
-curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-apt-get install -y --no-install-recommends nodejs
-
-# ---------- curl wrapper (HTML→Markdown interception) ----------
-log "Installing curl wrapper"
-cp /tmp/curl-wrapper.sh /usr/local/bin/curl
-chmod 755 /usr/local/bin/curl
-
-# ---------- PDF generation ----------
-log "Installing PDF tools"
-apt-get install -y --no-install-recommends pandoc weasyprint
-
-# ---------- Python pip packages ----------
-log "Installing Python packages"
-pip3 install --break-system-packages --no-cache-dir requests beautifulsoup4 Pillow openpyxl
-
-# ---------- X11 tools ----------
-log "Installing X11 automation tools"
-apt-get install -y --no-install-recommends \
-    wmctrl \
-    xdotool \
-    x11-utils \
-    xclip \
-    xdg-utils
-
-# ---------- AT-SPI accessibility (desktop app automation) ----------
-log "Installing AT-SPI accessibility tools"
-apt-get install -y --no-install-recommends \
-    at-spi2-core \
-    libatk-adaptor \
-    python3-pyatspi \
-    gir1.2-atspi-2.0
-
-# ---------- Flatpak + Flathub ----------
-log "Installing Flatpak with Flathub app store"
-apt-get install -y --no-install-recommends flatpak gnome-software-plugin-flatpak
-flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-
-# ---------- pi.dev coding agent ----------
-log "Installing pi.dev coding agent"
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
-
-# ---------- pi-hermes-memory (persistent memory across sessions) ----------
-log "Installing pi-hermes-memory extension"
-su - "$REAL_USER" -c "pi install npm:pi-hermes-memory"
-
-PI_AGENT_DIR="/home/$REAL_USER/.pi/agent"
-mkdir -p "$PI_AGENT_DIR"
-cat > "$PI_AGENT_DIR/hermes-memory-config.json" <<'EOF'
-{
-  "memoryMode": "policy-only",
-  "memoryPolicyStyle": "full",
-  "reviewEnabled": true,
-  "nudgeInterval": 10,
-  "nudgeToolCalls": 15,
-  "correctionDetection": true,
-  "autoConsolidate": true,
-  "flushOnShutdown": true
-}
-EOF
-chown -R "$REAL_USER:$REAL_USER" "$PI_AGENT_DIR"
-
-# NOTE: pi-computer-use and pi-browser-cdp-extension are NOT installed.
-# We use custom extensions in /opt/open-computer/extensions/ instead:
-#   browser-cdp.ts  — our own CDP tool that evaluates JS directly in the page context
-#   open-browser.ts — launches Chromium on the visible desktop
-#   ask-user.ts     — prompts the user for input via the UI
-
-# ---------- Chromium CDP (remote debugging) ----------
-CDP_PORT=9222
-log "Configuring Chromium to launch with CDP on port $CDP_PORT"
-
-mkdir -p /etc/chromium.d
-cat > /etc/chromium.d/cdp-flags <<EOF
-export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --remote-debugging-port=$CDP_PORT --disable-session-crashed-bubble"
-EOF
-
-# ---------- timezone ----------
-log "Setting timezone to America/Los_Angeles"
-ln -sf /usr/share/zoneinfo/America/Los_Angeles /etc/localtime
-echo "America/Los_Angeles" > /etc/timezone
-
-# ---------- a11y CLI tools (desktop app automation for pi agent) ----------
-log "Installing a11y CLI tools"
-install -m 755 /tmp/a11y-harvest.py /usr/local/bin/a11y-harvest
-install -m 755 /tmp/a11y-action.py /usr/local/bin/a11y-action
-
-# Enable AT-SPI accessibility bridge globally so all GTK apps expose their a11y tree
-log "Enabling AT-SPI accessibility bridge"
-for f in "/home/$REAL_USER/.bash_profile" "/home/$REAL_USER/.profile" "/home/$REAL_USER/.xsessionrc"; do
-    touch "$f"
-    grep -q "GTK_MODULES.*atk-bridge" "$f" 2>/dev/null || echo "export GTK_MODULES=gail:atk-bridge" >> "$f"
-    grep -q "NO_AT_BRIDGE" "$f" 2>/dev/null || echo "export NO_AT_BRIDGE=0" >> "$f"
-done
-chown "$REAL_USER:$REAL_USER" "/home/$REAL_USER/.bash_profile" "/home/$REAL_USER/.profile" "/home/$REAL_USER/.xsessionrc"
-
-# ---------- win10 theme ----------
-log "Applying win10 theme"
-REAL_USER="$REAL_USER" bash /tmp/win10/apply-noninteractive.sh
-
-# Install wallpaper to a path outside /opt/open-computer so it survives the dev 9p mount.
-# Must be world-readable so the agent user (running XFCE) can access it.
-if [ -f /tmp/win10/background.png ]; then
-    cp /tmp/win10/background.png /usr/share/pixmaps/open-computer-background.png
-    chmod 644 /usr/share/pixmaps/open-computer-background.png
+if [ "$(id -u)" -ne 0 ]; then
+  echo "provision.sh must run as root" >&2
+  exit 1
 fi
 
-# ---------- auto-login (optional, for kiosk-style use) ----------
-log "Configuring LightDM auto-login for $REAL_USER"
-mkdir -p /etc/lightdm/lightdm.conf.d
-cat > /etc/lightdm/lightdm.conf.d/50-autologin.conf <<EOF
-[Seat:*]
-autologin-user=$REAL_USER
-autologin-user-timeout=0
+# Run something inside the user's existing graphical session, so gsettings,
+# hyprctl and omarchy see the live compositor.
+run_user() {
+  runuser -u "$USER_NAME" -- env \
+    XDG_RUNTIME_DIR="$XDG" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG}/bus" \
+    WAYLAND_DISPLAY=wayland-1 \
+    HOME="$HOME_DIR" \
+    PATH="$HOME_DIR/.local/share/mise/shims:/usr/local/bin:/usr/bin" \
+    "$@"
+}
+
+# ── 1. Account ───────────────────────────────────────────────────────────────
+
+log "Passwordless sudo for ${USER_NAME}"
+install -d -m 0755 /etc/sudoers.d
+echo "${USER_NAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/99-agent
+chmod 0440 /etc/sudoers.d/99-agent
+visudo -cf /etc/sudoers.d/99-agent >/dev/null
+
+log "SSH daemon enabled (key auth only; keys are injected per boot)"
+systemctl enable sshd >/dev/null 2>&1 || true
+
+# ── 2. Runtime ───────────────────────────────────────────────────────────────
+
+log "Syncing package databases"
+pacman -Sy --noconfirm --quiet
+
+log "Installing runtime packages"
+# nodejs/npm run the interface service; wayvnc reads the compositor; the
+# at-spi and python pieces drive accessibility; grim is the capture path.
+pacman -S --needed --noconfirm --quiet \
+  nodejs npm wayvnc grim wl-clipboard wtype \
+  python python-gobject python-numpy at-spi2-core \
+  chromium jq socat 2>&1 | tail -3
+
+# noVNC and websockify are AUR-only on Arch. Build them once here so every
+# agent overlay starts with a working stream instead of compiling at runtime.
+if ! command -v websockify >/dev/null 2>&1; then
+  log "Installing noVNC (AUR)"
+  runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" \
+    yay -S --noconfirm --answerclean None --answerdiff None novnc 2>&1 | tail -3
+fi
+
+NOVNC_WEB="$(pacman -Ql novnc 2>/dev/null | awk '/vnc\.html$/{print $2}' | head -1)"
+NOVNC_WEB="$(dirname "${NOVNC_WEB}")"
+if [ -z "${NOVNC_WEB}" ] || [ ! -d "${NOVNC_WEB}" ]; then
+  NOVNC_WEB=/usr/share/webapps/novnc
+fi
+
+# ── 3. Strip the consumer surface ────────────────────────────────────────────
+
+log "Opening the guest firewall for the forwarded service ports"
+# Omarchy ships ufw with a default-deny policy that only opens SSH. Traffic
+# enters through QEMU's slirp gateway, so without these rules the host forward
+# listens and nothing answers.
+if command -v ufw >/dev/null 2>&1; then
+  ufw allow 8080/tcp >/dev/null 2>&1 || true   # interface service + /desktop
+  ufw allow 8090/tcp >/dev/null 2>&1 || true   # memory manager UI
+  ufw reload >/dev/null 2>&1 || true
+fi
+
+log "Disabling snapshots (a snapshot per package install bloats the overlay)"
+systemctl disable --now limine-snapper-sync.service >/dev/null 2>&1 || true
+systemctl mask limine-snapper-sync.service >/dev/null 2>&1 || true
+for t in snapper-timeline.timer snapper-cleanup.timer; do
+  systemctl disable --now "$t" >/dev/null 2>&1 || true
+  systemctl mask "$t" >/dev/null 2>&1 || true
+done
+
+log "Disabling Omarchy auto-update timers"
+for u in $(systemctl list-unit-files --no-legend 'omarchy*' 2>/dev/null \
+             | awk '{print $1}' | grep -E 'update|upgrade' || true); do
+  systemctl disable --now "$u" >/dev/null 2>&1 || true
+  systemctl mask "$u" >/dev/null 2>&1 || true
+done
+
+log "Disabling idle, lock, screensaver, bar and notifications"
+# These are session units, so mask them in the user manager.
+for u in hypridle.service hyprlock.service omarchy-shell.service quickshell.service omarchy-screensaver.service; do
+  run_user systemctl --user mask "$u" >/dev/null 2>&1 || true
+done
+
+# Belt and braces: tell Omarchy not to lock or blank, in its own config.
+SHELL_JSON="$HOME_DIR/.config/omarchy/shell.json"
+if [ -f "$SHELL_JSON" ]; then
+  python3 - "$SHELL_JSON" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+idle = data.setdefault("idle", {})
+for key in ("lock", "screensaver", "suspend", "hibernate", "shutdown"):
+    if key in idle:
+        idle[key] = 0
+json.dump(data, open(path, "w"), indent=2)
+PY
+  chown "$USER_NAME:$USER_NAME" "$SHELL_JSON"
+fi
+
+log "Disabling plymouth"
+systemctl disable --now plymouth-quit-wait.service >/dev/null 2>&1 || true
+
+# ── 4. Accessibility ─────────────────────────────────────────────────────────
+
+log "Enabling the AT-SPI bridge (dconf, session-independent)"
+install -d -m 0755 /etc/dconf/profile /etc/dconf/db/local.d
+cat > /etc/dconf/profile/user <<'EOF'
+user-db:user
+system-db:local
+EOF
+cat > /etc/dconf/db/local.d/00-agent-accessibility <<'EOF'
+[org/gnome/desktop/interface]
+toolkit-accessibility=true
+EOF
+dconf update
+
+# GTK3 on Wayland still consults these; harmless where they are ignored.
+install -d -m 0755 /etc/environment.d
+cat > /etc/environment.d/50-agent-a11y.conf <<'EOF'
+GTK_MODULES=gail:atk-bridge
+NO_AT_BRIDGE=0
 EOF
 
-# ---------- VNC + noVNC streaming stack ----------
-log "Installing x11vnc, noVNC, and websockify"
-apt-get install -y x11vnc novnc websockify
+# ── 5. Browser, stream and service config ────────────────────────────────────
 
-log "Creating systemd service: x11vnc"
-cat > /etc/systemd/system/x11vnc.service <<'EOF'
-[Unit]
-Description=x11vnc VNC server
-After=lightdm.service
-Requires=lightdm.service
-
-[Service]
-Type=simple
-ExecStartPre=/bin/sh -c 'while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 0.5; done; sleep 2'
-ExecStart=/usr/bin/x11vnc -display :0 -forever -shared -nopw -rfbport 5900 -localhost -auth /var/run/lightdm/root/:0
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=graphical.target
+log "Configuring Chromium for CDP"
+CHROMIUM_FLAGS="$HOME_DIR/.config/chromium-flags.conf"
+install -d -m 0755 "$(dirname "$CHROMIUM_FLAGS")"
+cat > "$CHROMIUM_FLAGS" <<'EOF'
+--remote-debugging-port=9222
+--no-first-run
+--no-default-browser-check
+--disable-session-crashed-bubble
+--disable-features=Translate,MediaRouter
 EOF
+chown "$USER_NAME:$USER_NAME" "$CHROMIUM_FLAGS"
 
-log "Creating systemd service: novnc (websockify)"
-cat > /etc/systemd/system/novnc.service <<'EOF'
-[Unit]
-Description=noVNC WebSocket proxy
-After=x11vnc.service
-Requires=x11vnc.service
+log "Writing stream and service units"
+install -d -m 0755 /opt/open-computer
+for d in deliverables uploads logs workspace; do
+  install -d -m 0755 "$HOME_DIR/$d"
+  chown "$USER_NAME:$USER_NAME" "$HOME_DIR/$d"
+done
 
-[Service]
-Type=simple
-ExecStart=/usr/bin/websockify --web /usr/share/novnc 6080 localhost:5900
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=graphical.target
-EOF
-
-log "Creating systemd service: open-computer-mount (9p dev mount, silently skipped in prod)"
 cat > /etc/systemd/system/open-computer-mount.service <<'EOF'
 [Unit]
-Description=Mount 9p open-computer service directory (dev mode)
+Description=Mount the 9p services share (dev mode; no-op in prod)
 DefaultDependencies=no
 After=local-fs.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'mount -t 9p -o trans=virtio,version=9p2000.L,msize=104857600 open-computer_service /opt/open-computer 2>/dev/null; true'
+ExecStart=/bin/sh -c 'mount -t 9p -o trans=virtio,version=9p2000.L,msize=104857600 open_computer_service /opt/open-computer 2>/dev/null; true'
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-log "Creating systemd service: open-computer"
-cat > /etc/systemd/system/open-computer.service <<'EOF'
+cat > /etc/systemd/system/wayvnc.service <<EOF
 [Unit]
-Description=open-computer orchestration service
-After=novnc.service open-computer-mount.service
-Wants=novnc.service open-computer-mount.service
+Description=wayvnc (agent desktop stream)
+After=graphical-session.target
 
 [Service]
 Type=simple
-User=agent
+User=${USER_NAME}
+Environment=XDG_RUNTIME_DIR=${XDG}
+Environment=WAYLAND_DISPLAY=wayland-1
+ExecStart=/usr/bin/wayvnc 127.0.0.1 5900
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/websockify.service <<EOF
+[Unit]
+Description=noVNC websocket bridge (VNC to the browser)
+After=wayvnc.service
+Wants=wayvnc.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/websockify --web ${NOVNC_WEB} 6080 127.0.0.1:5900
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/open-computer.service <<EOF
+[Unit]
+Description=open-computer interface service
+After=network.target wayvnc.service
+
+[Service]
+Type=simple
+User=${USER_NAME}
 WorkingDirectory=/opt/open-computer
 ExecStart=/opt/open-computer/start-service.sh
 Restart=always
 RestartSec=3
-Environment=HOME=/home/agent
+Environment=HOME=${HOME_DIR}
 Environment=PORT=8080
+Environment=XDG_RUNTIME_DIR=${XDG}
+Environment=WAYLAND_DISPLAY=wayland-1
+Environment=DISPLAY=:0
 
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target
 EOF
 
-log "Creating systemd service: memory-manager"
-cat > /etc/systemd/system/memory-manager.service <<'EOF'
+cat > /etc/systemd/system/memory-manager.service <<EOF
 [Unit]
-Description=Memory Manager Web UI
+Description=open-computer memory manager UI
 After=network.target
 
 [Service]
 Type=simple
-User=agent
+User=${USER_NAME}
 WorkingDirectory=/opt/open-computer/memory-manager
 ExecStart=/opt/open-computer/memory-manager/start.sh
 Restart=always
 RestartSec=3
-Environment=HOME=/home/agent
+Environment=HOME=${HOME_DIR}
 Environment=PORT=8090
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
+cat > /etc/systemd/system/open-computer-health.service <<EOF
+[Unit]
+Description=open-computer boot health check
+After=graphical-session.target wayvnc.service
+Wants=wayvnc.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=${USER_NAME}
+Environment=XDG_RUNTIME_DIR=${XDG}
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=${XDG}/bus
+Environment=WAYLAND_DISPLAY=wayland-1
+# The check waits for the session to come up; cap it so a stuck capture can
+# never leave the unit "activating" forever.
+TimeoutStartSec=300
+ExecStart=/usr/local/bin/agent-health-check
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+log "Installing the health check"
+cat > /usr/local/bin/agent-health-check <<'EOF'
+#!/bin/bash
+# Fail loudly rather than hand the agent a black or typeless desktop.
+#
+# Runs at boot, which is well before the SDDM→Hyprland session exists, so it
+# retries for a couple of minutes before calling it broken.
+set -uo pipefail
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
+export HYPRLAND_INSTANCE_SIGNATURE="${HYPRLAND_INSTANCE_SIGNATURE:-$(ls "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -1)}"
+
+check() {
+  local fail=0
+  pgrep -x Hyprland >/dev/null || { echo "agent-health: no Hyprland session" >&2; fail=1; }
+  pgrep -x wayvnc >/dev/null || { echo "agent-health: wayvnc not running" >&2; fail=1; }
+  # Read the kernel's input list rather than asking the compositor: hyprctl
+  # needs HYPRLAND_INSTANCE_SIGNATURE, which the session may not have exported,
+  # and a missing keyboard is what makes focus and typing no-op silently.
+  grep -qi 'USB Keyboard' /proc/bus/input/devices || {
+    echo "agent-health: no USB keyboard; focus and typing will silently fail" >&2; fail=1; }
+
+  # The functional graphics test: wlr-screencopy must return a frame, and the
+  # frame must not be blank. A black 1280x800 PNG compresses to a few hundred
+  # bytes; a real desktop is hundreds of kilobytes.
+  local png="/tmp/agent-health-$$.png"
+  if timeout 10 grim "$png" 2>/dev/null; then
+    local size
+    size=$(stat -c %s "$png")
+    if [ "$size" -lt 20000 ]; then
+      echo "agent-health: screencopy returned a blank frame (${size} bytes)" >&2
+      fail=1
+    fi
+  else
+    echo "agent-health: grim could not capture; wlr-screencopy is broken" >&2
+    fail=1
+  fi
+  rm -f "$png"
+  return "$fail"
+}
+
+for _ in $(seq 1 30); do
+  if check >/dev/null 2>&1; then exit 0; fi
+  sleep 3
+done
+
+check
+exit 1
+EOF
+chmod 0755 /usr/local/bin/agent-health-check
+
+log "Installing accessibility helpers"
+install -m 0755 /tmp/a11y-harvest.py /usr/local/bin/a11y-harvest 2>/dev/null || true
+install -m 0755 /tmp/a11y-action.py /usr/local/bin/a11y-action 2>/dev/null || true
+if [ -f /tmp/curl-wrapper.sh ]; then
+  install -m 0755 /tmp/curl-wrapper.sh /usr/local/bin/curl
+fi
+
+log "Setting a dark theme"
+run_user omarchy theme set matte-black >/dev/null 2>&1 || true
+
 systemctl daemon-reload
-systemctl enable open-computer-mount open-computer memory-manager
+systemctl enable wayvnc websockify open-computer memory-manager open-computer-health >/dev/null 2>&1 || true
+# Restart anything already running: a websockify that started before noVNC's
+# files were in place keeps serving 500s until it is restarted.
+systemctl try-restart wayvnc websockify open-computer memory-manager >/dev/null 2>&1 || true
 
-# ---------- mount point for service directory ----------
-log "Creating /opt/open-computer mount point"
-mkdir -p /opt/open-computer
+# ── 6. Tidy ──────────────────────────────────────────────────────────────────
 
-# ---------- nodemon for dev auto-reload (skip in production builds) ----------
-log "Installing nodemon globally"
-npm install -g nodemon
+log "Cleaning package caches"
+pacman -Scc --noconfirm >/dev/null 2>&1 || true
+runuser -u "$USER_NAME" -- bash -c 'yay -Sc --noconfirm >/dev/null 2>&1 || true'
+rm -rf /var/cache/pacman/pkg/* /tmp/* 2>/dev/null || true
 
-# ---------- agent home directories ----------
-log "Creating agent directories"
-su - "$REAL_USER" -c 'mkdir -p ~/deliverables ~/logs'
-
-# ---------- log hygiene (cron + journald cap) ----------
-log "Configuring log rotation"
-
-# Cap systemd journal at 50 MB
-mkdir -p /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/size-limit.conf <<'JEOF'
-[Journal]
-SystemMaxUse=50M
-RuntimeMaxUse=50M
-JEOF
-
-# Cron: delete per-session trace logs older than 3 hours, vacuum journal daily
-cat > /etc/cron.d/open-computer-log-hygiene <<'CEOF'
-# Delete session trace logs older than 3 hours (runs every 15 minutes)
-*/15 * * * * root find /home/agent/logs -name "*.jsonl" -mmin +180 -delete 2>/dev/null
-# Vacuum journal daily
-30 3 * * * root journalctl --vacuum-size=50M >/dev/null 2>&1
-# Weekly fstrim so qcow2 can be compacted
-0 4 * * 0 root fstrim -a >/dev/null 2>&1
-CEOF
-chmod 644 /etc/cron.d/open-computer-log-hygiene
-
-# ---------- cleanup ----------
-log "Cleaning up"
-apt-get autoremove -y
-apt-get clean
-rm -rf /var/cache/apt/archives/* /var/lib/apt/lists/*
-rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
-rm -rf /usr/share/locale/* /usr/share/i18n/locales/*
-rm -rf /usr/share/icons/Adwaita 2>/dev/null || true
-rm -rf /usr/share/backgrounds/* 2>/dev/null || true
-rm -rf /usr/lib/python3*/test /usr/lib/python3*/__pycache__
-rm -rf /tmp/* /var/tmp/*
-rm -rf /var/log/*.log /var/log/apt/*
-pip3 cache purge 2>/dev/null || true
-npm cache clean --force 2>/dev/null || true
-find /usr/share/chromium -name "*.pak" ! -name "en-US.pak" ! -name "resources.pak" ! -name "chrome_100_percent.pak" ! -name "chrome_200_percent.pak" -delete 2>/dev/null || true
-
-log "Provision complete! Reboot to start the XFCE desktop."
-log "  Run 'sudo reboot' then reconnect via open-computer up/ssh/vnc."
+log "Provisioning complete."
+log "  Next: install the service into /opt/open-computer, then compact the image."

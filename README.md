@@ -1,5 +1,13 @@
 <a name="readme-top"></a>
 
+> **This fork runs an Omarchy guest.** It is a Linux/KVM-only derivative of
+> Mintplex-Labs/open-computer: the guest is Omarchy with Hyprland instead of
+> Debian with XFCE, it boots a published preinstalled image instead of an
+> installer ISO, and it has no macOS/Windows/aarch64 support. Start at
+> [DEVELOPMENT.md](./DEVELOPMENT.md); everything below is upstream's description
+> of the Debian original and is kept for context.
+
+
 <p align="center">
   <a href="https://github.com/Mintplex-Labs/open-computer"><img src="./assets/OPEN_COMPUTER.png" alt="Open Computer logo"></a>
 </p>

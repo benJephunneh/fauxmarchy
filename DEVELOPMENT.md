@@ -1,293 +1,150 @@
-# Open Computer
+# Open Computer — Omarchy guest
 
-QEMU-based virtual desktop environment for AI agents. Each agent gets a full Debian ARM64 VM with an XFCE desktop, Chromium browser, and a web-based UI for sending prompts and watching the agent work in real time.
+A fork of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer)
+that gives the agent an **Omarchy** desktop instead of Debian/XFCE, runs only on
+Linux/KVM hosts, and boots a preinstalled image instead of walking an installer.
 
-## Setup
+The agent still gets its own QEMU machine with a live desktop you can watch; what
+changed is the guest and every layer between the host and it.
 
-### Prerequisites
+## Requirements
 
-**macOS:**
+```
+Linux host with /dev/kvm and a DRM render node (/dev/dri/renderD128)
+qemu-desktop, curl, openssh, socat, ImageMagick (for probes)
+```
+
+virgl is not optional. A GPU-less guest starts Hyprland, reports a monitor, and
+scans out pure black — see "Troubleshooting".
+
+## Quick start
 
 ```bash
-brew install qemu jq socat
+./open-computer base fetch          # Omarchy qcow2 + its kernel, sha256 checked
+./open-computer create myagent      # overlay, key, boot, wait for SSH
+open http://localhost:9800          # the agent's desktop, streamed
 ```
 
-**Windows:** Enable [Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/) (WHPX) for hardware acceleration.
+`base fetch` reads `https://nightly.omarchy.org/<channel>/latest.json`, downloads
+the published preinstalled image and the `unpacked/` kernel files, and records
+provenance in `master/base_image/base.json`. Point `OPEN_COMPUTER_CHANNEL` at
+`edge` to track the nightly channel.
 
-### Fetch the Debian installer ISO
+## How a guest is put together
 
-Download the Debian ARM64 netinst ISO for base image installation:
+```
+master/base_image/base.qcow2   golden image: Omarchy 4.5.0, provisioned, services installed
+master/unpacked/               vmlinuz, initrd, cmdline from the same release
+agents/<name>/disk.qcow2       thin overlay, backing file = the golden image
+agents/<name>/id_ed25519       per-agent SSH key, injected at boot
+```
+
+No EFI, no bootloader, no ISO: QEMU boots the image's own kernel, and SSH answers
+in about five seconds. Credentials arrive as a systemd credential through SMBIOS
+(`tmpfiles.extra`), which writes `authorized_keys` and `/etc/sudoers.d/99-agent`
+before the machine is reachable. Nothing is written into the image to make a
+boot work, so the same image serves every agent.
+
+Inside the guest:
+
+```
+Hyprland + SDDM        desktop (no Omarchy bar, no idle, no lock in the image)
+wayvnc    :5900        stream, wlr-screencopy + virtual input
+websockify:6080        noVNC bridge, web root /usr/share/webapps/novnc
+interface-service :8080   the app itself; /desktop proxies to 6080
+memory-manager    :8090
+agent-health-check     fails the boot loudly if the desktop is not really there
+```
+
+## Provisioning the golden image
+
+`master/setup/provision.sh` is idempotent and runs as root in the guest:
 
 ```bash
-./scripts/fetch-debian-iso.sh
-```
-
-This downloads the ISO into `master/iso/` and verifies the checksum. On Windows, use `scripts/fetch-debian-iso.ps1` instead.
-
-### Initialize the QEMU submodule (optional — only needed for building QEMU from source)
-
-> We have pre-built QEMU binaries for macOS ARM64 and Windows x64. You can just unzip those and use them.
-
-The `master/qemu-src/` directory is a git submodule pinned to QEMU `v11.0.1`. A pre-built macOS ARM64 binary is included at `master/qemu/qemu-darwin-arm64.tar.gz`, so most users don't need this. To pull the QEMU source for a custom build:
-
-```bash
-git submodule update --init --recursive master/qemu-src
-```
-
-See `master/qemu/BUILD-QEMU.md` for build instructions.
-
-## Building the base image from scratch
-
-First, you need the QEMU and Debian ISO. Then you can run the following command to start the process:
-```bash
-./open-computer base install
-```
-
-This starts QEMU with the Debian ISO attached and opens a VNC server on `localhost:5901`. Connect with any VNC viewer to see the Debian installer:
-
-```bash
-# macOS built-in screen sharing
-open vnc://localhost:5901
-
-# Or any third-party VNC client (RealVNC, TigerVNC, …)
-```
-
-Follow the prompts to install the OS fully until you get to the reboot step.
-
-```bash
-./open-computer base down # shuts down the VM
-```
-
-Then finalize the base image:
-
-```bash
-./open-computer base up && ./open-computer base provision && ./open-computer base down && ./open-computer base compact
-```
-
-> `base provision` waits automatically for SSH to become available before copying files — no need to add a manual `sleep` between `base up` and `base provision`.
-
-This will start the base image in a VM, provision it, shut it down, and compact the image to minimize space on disk.
-
-Now, you can use the `open-computer create/up agent --dev` command to start an agent in development mode. This will start the agent in a development mode where you can see the agent's UI and interact with it in real time.
-
-> **Windows only — post-install step:** Before provisioning, SSH into the base image
-> and remove passwords so that provisioning can run non-interactively:
->
-> ```powershell
-> .\open-computer.cmd base ssh
-> ```
->
-> Then inside the VM (enter root password when prompted by `su`):
->
-> ```bash
-> echo "<root-password>" | su -c "passwd -d root; passwd -d agent; apt-get install -y sudo; echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent; chmod 440 /etc/sudoers.d/agent; sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config; sed -i 's/^#*PermitEmptyPasswords.*/PermitEmptyPasswords yes/' /etc/ssh/sshd_config; sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; sed -i 's/pam_unix.so/pam_unix.so nullok/' /etc/pam.d/common-auth; sed -i 's/pam_unix.so/pam_unix.so nullok/' /etc/pam.d/sshd; systemctl restart sshd"
-> ```
->
-> Exit the SSH session, then run `.\open-computer.cmd base provision`.
-> On macOS this step is not needed — the macOS CLI uses `expect` for password automation.
-
-## Usage
-
-**macOS / Linux:**
-
-```bash
-./open-computer create myagent        # prod mode
-./open-computer create myagent --dev  # dev mode with live-editing
-open http://localhost:9800
-```
-
-**Windows (PowerShell):**
-
-```powershell
-.\open-computer.ps1 create myagent        # prod mode
-.\open-computer.ps1 create myagent --dev  # dev mode with live-editing
-Start-Process http://localhost:9800
-```
-
-Configure your API key in the UI, then send a prompt.
-
-## Project structure
-
-```
-open-computer
-├── open-computer              # CLI for VM lifecycle management (macOS/Linux)
-├── open-computer.ps1          # CLI for VM lifecycle management (Windows)
-├── master/
-│   ├── iso/              # Debian installer ISO + checksums
-│   ├── base_image/       # Golden base image (base.qcow2, efi-vars.fd)
-│   ├── qemu/             # QEMU binaries + build scripts
-│   │   ├── build-qemu.sh / .ps1   # Build QEMU from source
-│   │   ├── BUILD-QEMU.md          # QEMU build documentation
-│   │   └── darwin-arm64/           # qemu-system-aarch64, libs, EFI firmware
-│   ├── qemu-src/         # QEMU source tree (git submodule, v11.0.1)
-│   └── setup/            # Base image provisioning (provision.sh, themes/win10)
-├── agents/
-│   └── <name>/
-│       ├── disk.qcow2    # Copy-on-write overlay (instant clone)
-│       ├── efi-vars.fd
-│       ├── agent.json     # Port assignments, metadata
-│       └── qemu.pid
-├── service/              # Express app + extensions (9p-mounted into VM at /opt/open-computer)
-│   ├── server.js         # Main orchestration server
-│   ├── start-service.sh  # Smart startup (nodemon in dev, binary in prod)
-│   ├── cdp-eval.js       # CDP bridge for browser automation
-│   ├── public/
-│   │   └── index.html    # Frontend UI
-│   └── extensions/       # Pi agent tool extensions
-│       ├── open-browser.ts
-│       ├── browser-cdp.ts
-│       ├── ask-user.ts
-│       └── save-deliverable.ts
-└── scripts/              # Helper scripts (ISO fetch)
-```
-
-## Typical workflows
-
-### Spin up a dev agent (live editing)
-
-```bash
-./open-computer create myagent --dev
-open http://localhost:9800
-# Edit files in service/ — nodemon auto-reloads
-```
-
-### Spin up a prod agent (compiled binary)
-
-```bash
-# First, ensure you've run `open-computer build` at least once
-./open-computer create myagent
-open http://localhost:9800/api/v1/ping   # verify service is alive
-```
-
-### Tear down an agent
-
-```bash
-./open-computer destroy myagent   # kills if running, then deletes all files
-```
-
-### Check service health
-
-```bash
-curl http://localhost:9800/api/v1/ping
-# Returns: { "service": "open-computer", "agent": "myagent", "status": "ok", "uptime_seconds": 42, ... }
-```
-
-### Restart the service inside a running agent
-
-```bash
-./open-computer restart myagent
-```
-
-### Run multiple agents simultaneously
-
-Each agent gets its own ports (see Port allocation below). Create them with different names:
-
-```bash
-./open-computer create agent1 --dev
-./open-computer create agent2 --dev
-./open-computer list
-# agent1: http://localhost:9800
-# agent2: http://localhost:9801
-```
-
----
-
-## Modifying the base image
-
-The base image (`master/base_image/base.qcow2`) is the golden template all agents clone from. Changes to it affect every future agent. There are two workflows for modifying it:
-
-### Quick path: modify a running agent, then rebake
-
-This is the fastest approach for small changes (installing packages, fixing configs, adding files):
-
-```bash
-# 1. Create a throwaway agent and start it
-./open-computer create temp
-./open-computer up temp
-
-# 2. Wait for SSH, then make your changes
-./open-computer ssh temp "sudo apt-get install -y <package>"
-./open-computer ssh temp "sudo systemctl enable <service>"
-# ... any changes you want
-
-# 3. Shut down the VM cleanly
-./open-computer ssh temp "sudo shutdown -h now"
-# Wait ~10s for it to stop
-./open-computer list   # confirm status = stopped
-
-# 4. Commit the overlay into the base image
-qemu-img commit agents/temp/disk.qcow2
-
-# 5. Recompress the base (reclaims space, ~2 min)
-qemu-img convert -O qcow2 -c master/base_image/base.qcow2 master/base_image/base-new.qcow2
-mv master/base_image/base-new.qcow2 master/base_image/base.qcow2
-
-# 6. Clean up the temp agent
-./open-computer destroy temp
-
-# 7. Verify: create a fresh agent and check your changes are there
-./open-computer create test
-./open-computer up test
-./open-computer ssh test "<verify command>"
-./open-computer down test && ./open-computer destroy test
-```
-
-### Full rebuild: re-provision from scratch
-
-For major changes, edit `master/setup/provision.sh` and rebuild:
-
-```bash
-# 1. Start the base image directly
 ./open-computer base up
-
-# 2. Run provisioning
-./open-computer base provision
-
-# 3. Compact (shuts down + recompresses)
-./open-computer base compact
+./open-computer base provision     # packages, trims, units, a11y, chromium flags
+./open-computer base down
+./open-computer base compact       # fstrim + qcow2 recompress (4.4 GB -> 4.0 GB)
 ```
 
-## Modifying the service (server.js, extensions, frontend)
+It strips the consumer surface — snapshots, auto-update, idle/lock, bar, OSD,
+plymouth — because a guest that locks itself looks frozen to the person watching,
+and because snapper takes a snapshot on every package install and bloats the
+overlay.
 
-The `service/` directory is mounted into every VM via virtio-9p at `/opt/open-computer`. Changes on the host are visible inside the VM immediately.
+**Stop every agent before `base up`.** Each overlay holds a read lock on the
+backing file, so QEMU refuses a writable base image while an agent is running
+(the CLI names them).
 
-### Auto-reload (dev mode)
+## Installing the service into the image
 
-The service uses `start-service.sh`, which automatically detects the mode:
+`services/` is copied to `/opt/open-computer` and its dependencies installed
+there (`npm install --omit=dev` in `interface-service` and `memory-manager`).
+`build` bakes the bundled variant. `start-service.sh` prefers the source tree and
+falls back to the bundle, and runs without nodemon when it is absent.
 
-- **Dev (9p mount active):** `server.js` is present on disk, so it runs via `nodemon` for live reload. Edit any `.js`, `.json`, or `.ts` file in `service/` and nodemon restarts automatically.
-- **Prod (compiled binary baked in):** No `server.js` on disk, so it runs `/opt/open-computer/open-computer-service` directly.
+## Driving the guest
 
-### Adding a new tool extension
-
-Extensions are TypeScript files in `service/extensions/` that register tools with the `pi` agent:
-
-```typescript
-// service/extensions/my-tool.ts
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-
-export default function (pi: ExtensionAPI) {
-  pi.registerTool({
-    name: "my_tool",
-    label: "My Tool",
-    description: "What this tool does...",
-    parameters: Type.Object({
-      input: Type.String({ description: "..." }),
-    }),
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      // ... implementation ...
-      return {
-        content: [{ type: "text", text: "result" }],
-        details: {},
-      };
-    },
-  });
-}
+```bash
+./open-computer ssh myagent 'sudo -n id -un'
+./open-computer status myagent
+./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
 ```
 
-Then register it in `server.js` by adding to the `piArgs` array:
+Accessibility works over AT-SPI (click, fill, set value). Keys and typing go
+through `hyprctl dispatch` for focus plus `wtype`, because xdotool does not exist
+on Wayland and element coordinates are not reported by Wayland clients.
 
-```javascript
-"--extension", path.join(EXTENSIONS_DIR, "my-tool.ts"),
+## Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| Black desktop, `grim` hangs | booted without virgl. Check `dmesg \| grep +virgl`; use `virtio-vga-gl` + `egl-headless,rendernode=` |
+| Focus dispatches return ok, nothing types | the guest has no USB keyboard device (`-device usb-kbd`); `hyprctl devices` shows only `power-button` |
+| Host port listens, nothing answers | guest `ufw` is default-deny; provisioning allows 8080/8090 |
+| `/desktop` returns 504 | websockify started before noVNC's files existed; `systemctl restart websockify` |
+| `Permission denied (publickey)` right after create | first boot restarts sshd; the CLI now waits for a real session |
+| `virgl is not yet migratable` on `savevm` | expected: snapshot-to-disk is impossible with a GPU-backed desktop |
+
+## Harnesses (Omarchy's native wiring)
+
+Omarchy already wires two dozen agent CLIs, so the guest should use that wiring
+instead of hand-rolling flags per harness:
+
 ```
+omarchy default agent <name>        picks the harness, installs it on first pick
+omarchy agent prompt --inline "<t>" runs the default harness, auto-approving,
+                                     without opening a terminal window
+~/.agents/AGENTS.md                 one instruction file, linked into every
+                                     harness's own global file
+~/.agents/skills                    shared skills, linked into each harness
+omarchy agent account use <acct>    per-provider account routing
+```
+
+The launcher table in `/usr/bin/omarchy-agent` is the contract: it spells out the
+auto-approve flag for each harness (`codex --approve-for-me`, `claude
+--permission-mode auto`, `pi`, `hermes chat --yolo --tui --query=…`) and routes
+`CLAUDE_CONFIG_DIR`/`CODEX_HOME` to the selected subscription.
+
+So the session adapter shells out to `omarchy agent prompt --inline`, and the
+harness choice becomes `omarchy default agent` — no per-harness argv builder in
+this repo for the harnesses Omarchy covers.
+
+Two exceptions matter here:
+
+- **Hermes is a desktop app on Omarchy.** `omarchy default agent hermes` runs
+  `omarchy-install-hermes-cli`, which installs Hermes Desktop and the runtime
+  checkout it provides — right for a laptop, wrong for a sandbox image. Use the
+  runtime checkout only, and drive it directly: `hermes chat --format
+  stream-json -q "<task>"` gives newline-delimited JSON events, which the TUI
+  path does not.
+- **A harness whose prompt needs a structured stream** (rather than a seeded TUI)
+  gets its own adapter. `--format stream-json`/`--output-format json` is the test.
+
+`omarchy default agent` also persists in Omarchy's own state, so the harness can
+be switched at runtime from the CLI without rebuilding the image.
+
+
+## License
+
+AGPL-3.0, inherited from upstream. Changes here are under the same terms.

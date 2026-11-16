@@ -23,8 +23,11 @@ if (agentEnvPath)
 const HEADLESS =
   process.env.HEADLESS === "1" || process.env.HEADLESS === "true";
 const AGENT_NAME = process.env.AGENT_NAME || "agent";
-const DELIVERABLES_DIR = "/home/agent/deliverables";
-const LOGS_DIR = "/home/agent/logs";
+// Derive from the guest account's home rather than assuming /home/agent: the
+// published Omarchy image ships /home/omarchy.
+const HOME_DIR = process.env.HOME || "/home/agent";
+const DELIVERABLES_DIR = path.join(HOME_DIR, "deliverables");
+const LOGS_DIR = path.join(HOME_DIR, "logs");
 const EXTENSIONS_DIR = path.join(SERVICE_ROOT, "extensions");
 const PORT = process.env.PORT || 8080;
 
