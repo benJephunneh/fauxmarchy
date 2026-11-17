@@ -340,6 +340,14 @@ function handleSubagentRpcEvent(line, runId, phase = "child") {
     } else {
       finishActiveSubagent(event.success === false ? 1 : 0);
     }
+  } else if (
+    phase === "synthesis" &&
+    (etype === "agent_end" || etype === "agent_settled")
+  ) {
+    // A synthesis turn that makes no tool calls ends without an RPC `response`
+    // event, so the step would sit in "synthesizing" forever. The agent
+    // settling is the real end of that turn.
+    finishSubagentSynthesis(event.aborted ? 1 : 0);
   }
 }
 
