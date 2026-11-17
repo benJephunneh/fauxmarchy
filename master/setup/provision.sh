@@ -349,12 +349,17 @@ fi
 
 log "Installing the pi harness"
 # The service drives pi over RPC; without it every prompt dies at spawn.
-# npm here is mise's, so pi lands in a shim directory that the systemd unit's
-# PATH does not include — publish it on the system path as well.
-npm install -g --silent @earendil-works/pi-coding-agent@1.5.2 >/dev/null 2>&1 || true
-PI_BIN="$(command -v pi 2>/dev/null || true)"
+# root has no npm and no mise on PATH, so install as the user in a login shell,
+# then publish the resolved binary where the systemd unit will find it.
+if command -v npm >/dev/null 2>&1; then
+  npm install -g --silent @earendil-works/pi-coding-agent@1.5.2 >/dev/null 2>&1 || true
+else
+  runuser -u "$USER_NAME" -- bash -lc 'npm install -g --silent @earendil-works/pi-coding-agent@1.5.2' >/dev/null 2>&1 || true
+fi
+PI_BIN="$(su - "$USER_NAME" -c 'command -v pi' 2>/dev/null | tail -1 || true)"
+[ -z "$PI_BIN" ] && PI_BIN="$(command -v pi 2>/dev/null || true)"
 if [ -n "$PI_BIN" ]; then
-  [ "$PI_BIN" != "/usr/local/bin/pi" ] && ln -sf "$PI_BIN" /usr/local/bin/pi
+  ln -sf "$PI_BIN" /usr/local/bin/pi
   log "  pi $(/usr/local/bin/pi --version 2>/dev/null | head -1) → /usr/local/bin/pi"
 else
   log "  WARNING: pi install failed; the pi harness will not run"
