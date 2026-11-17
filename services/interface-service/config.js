@@ -61,6 +61,9 @@ const settings = {
   OPENAI_BASE_URL: process.env.OPENAI_BASE_URL || "",
   CONTEXT_WINDOW: parseInt(process.env.CONTEXT_WINDOW) || 32000,
   PARALLEL_TOOL_CALLS: process.env.ENABLE_PARALLEL_TOOL_CALLS === "true",
+  // Which harness runs the main session: pi, hermes, or omarchy (which defers
+  // to `omarchy default agent`). Subagents stay on pi either way.
+  AGENT_HARNESS: process.env.AGENT_HARNESS || "pi",
   LLM_PROXY_TARGET: "",
 };
 

@@ -7,6 +7,8 @@ import {
 export interface AgentJson {
   name: string;
   index: number;
+  /** Main-session harness: pi (default), hermes, or omarchy. */
+  harness?: string;
   ssh_port: number;
   vnc_display: number;
   vnc_port: number;
@@ -73,11 +75,12 @@ export function nextIndex(): number {
   return max + 1;
 }
 
-export function writeAgentJson(name: string, index: number): AgentJson {
+export function writeAgentJson(name: string, index: number, harness = 'pi'): AgentJson {
   const dir = agentDir(name);
   const agent: AgentJson = {
     name,
     index,
+    harness,
     ssh_port: SSH_PORT_BASE + index,
     vnc_display: VNC_DISPLAY_BASE + index,
     vnc_port: 5900 + VNC_DISPLAY_BASE + index,

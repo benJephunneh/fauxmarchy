@@ -2,7 +2,8 @@ const { settings } = require("../config");
 const { workspace } = require("../workspace");
 const { broadcast } = require("../broadcast");
 const {
-  launchPiProcess,
+  launchAgentProcess,
+  sendAgentPrompt,
   SYSTEM_PROMPT,
   cleanupDesktop,
   writeTrace,
@@ -318,8 +319,10 @@ function launchPiAgent(prompt) {
   }
 
   try {
-    launchPiProcess({
-      label: "pi",
+    const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
+    launchAgentProcess({
+      label: harnessName,
+      harnessName,
       sessionId,
       extensions: [
         "ask-user.ts",
@@ -335,7 +338,14 @@ function launchPiAgent(prompt) {
       autoCompaction: true,
       onSpawn(proc) {
         workspace.piProcess = proc;
-        workspace.piRpc = proc.stdin;
+        // pi keeps a stdin RPC channel; a one-shot harness gets a synthetic one
+        // that starts the next turn and resumes its session.
+        workspace.piRpc = proc.stdin && proc.stdin.writable
+          ? proc.stdin
+          : {
+              __harnessChannel: (p) => sendAgentPrompt(p, sessionId),
+              write: () => {},
+            };
         workspace.pendingHelp = null;
         workspace.lastActivityTs = Date.now();
         workspace.lastAgentText = "";

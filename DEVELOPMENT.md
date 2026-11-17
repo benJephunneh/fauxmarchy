@@ -176,6 +176,33 @@ Two exceptions matter here:
 `omarchy default agent` also persists in Omarchy's own state, so the harness can
 be switched at runtime from the CLI without rebuilding the image.
 
+### How this repo wires it
+
+```
+./open-computer create <name> --harness pi|hermes|omarchy
+```
+
+The choice is recorded in `agents/<name>/agent.json` and written as
+`AGENT_HARNESS=` in the agent's `.env`, which the service reads on boot — so it
+travels with the agent instead of being baked into the image.
+
+```
+services/interface-service/harnesses/pi.js       long-lived RPC, argv built in pi/process.js
+services/interface-service/harnesses/hermes.js   hermes chat --format stream-json -q
+services/interface-service/harnesses/omarchy.js  omarchy agent prompt --inline "<task>"
+```
+
+pi stays the default and keeps its RPC session; the other two run one process per
+turn and are translated into the same events the hypervisor already consumes
+(`message_start`, `message_update` text deltas, `tool_execution_start/end`,
+`message_end`). A follow-up prompt resumes the harness session by id instead of
+writing to a stdin.
+
+Subagents, planning and delegation still require pi: they drive its RPC directly.
+Hermes gets the persona through `~/.agents/AGENTS.md`, because it has no
+`--system-prompt` flag and Omarchy links that one file into every harness.
+
+
 
 ## License
 

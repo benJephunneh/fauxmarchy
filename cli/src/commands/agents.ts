@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import { BASE_DISK, DISK_SIZE, VM_USER } from '../config.js';
 import {
-  agentDir, agentExists, agentKeyPath, readAgentJson, writeAgentJson,
+  agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
   nextIndex, listAgents, pidfilePath, monitorSockPath,
 } from '../registry.js';
 import { isRunning, readPid, killPid, qemuImgCreate, removeMonitorSock } from '../vm.js';
@@ -17,6 +17,22 @@ function createAgentKey(dir: string): void {
   if (r.status !== 0) jsonErr('ssh-keygen failed while creating the agent key.');
 }
 
+/**
+ * The guest's service reads this file on boot, so the harness choice travels
+ * with the agent rather than being baked into the image.
+ */
+function writeHarnessEnv(name: string, harness: string): void {
+  const file = agentEnvPath(name);
+  let lines: string[] = [];
+  if (fs.existsSync(file)) {
+    lines = fs.readFileSync(file, 'utf8').split('\n')
+      .filter((l: string) => !l.startsWith('AGENT_HARNESS='));
+  }
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  lines.push(`AGENT_HARNESS=${harness}`);
+  fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
+}
+
 export function registerAgentCommands(program: Command): void {
   program
     .command('create <name> [flags...]')
@@ -24,7 +40,8 @@ export function registerAgentCommands(program: Command): void {
     .option('--no-start', 'Create without starting')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
     .option('--graphics <mode>', 'gl | vnc | none', 'gl')
-    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none' }) => {
+    .option('--harness <name>', 'Main-session harness: pi | hermes | omarchy', 'pi')
+    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string }) => {
       if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
         jsonErr('Invalid name. Use alphanumeric, dash, underscore.');
       }
@@ -43,7 +60,8 @@ export function registerAgentCommands(program: Command): void {
       }
       createAgentKey(dir);
 
-      const agent = writeAgentJson(name, index);
+      const agent = writeAgentJson(name, index, opts.harness ?? 'pi');
+      writeHarnessEnv(name, opts.harness ?? 'pi');
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
 

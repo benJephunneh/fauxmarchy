@@ -15,7 +15,7 @@ const { resolveBaseUrlForGuest } = require("../utils/env");
 // Injected into every pi agent session.  Subagents get an abbreviated version
 // built in session/subagent-run.js via buildSubagentPrompt().
 
-const SYSTEM_PROMPT = `You are an autonomous AI agent running on a Linux XFCE desktop. Each user prompt is a standalone task; start fresh and work until the task is complete.
+const SYSTEM_PROMPT = `You are an autonomous AI agent running on an Omarchy Linux desktop (Hyprland on Wayland). Each user prompt is a standalone task; start fresh and work until the task is complete.
 
 The user watches the desktop through a live stream. Use the provided tools to open browsers, inspect pages, control native apps, ask the user, and save deliverables. The tool descriptions are the source of truth for exact arguments and capabilities.
 
@@ -101,6 +101,12 @@ function writeTrace(entry, sessionId) {
 
 function sendRpcPrompt(prompt) {
   if (!workspace.piRpc) return;
+  // A one-shot harness has no stdin RPC; its synthetic channel starts a turn.
+  if (typeof workspace.piRpc.__harnessChannel === "function") {
+    workspace.piRpc.__harnessChannel(prompt);
+    console.log(`[harness] follow-up turn started: ${prompt}`);
+    return;
+  }
   workspace.piRpc.write(
     JSON.stringify({
       id: `prompt-${Date.now()}`,
@@ -278,6 +284,109 @@ function launchPiProcess({
   return proc;
 }
 
+// ─── Harness dispatch ──────────────────────────────────────────────────────
+// The main session can run on a harness other than pi. Those run one process
+// per turn and speak their own protocol, so their events are translated into
+// the shapes the hypervisor already handles. Subagents, planning and delegation
+// stay on pi: they need its long-lived RPC session.
+
+const harnesses = require("../harnesses");
+
+// Resume ids for one-shot harnesses, keyed by our session id.
+const resumeIds = new Map();
+// The last launch per session, so a follow-up turn can re-spawn with the same
+// callbacks and the harness's resumed context.
+const lastLaunch = new Map();
+
+function launchAgentProcess(opts) {
+  const harness = harnesses.get(opts.harnessName || harnesses.selected());
+  if (harness.persistent) return launchPiProcess(opts);
+  return launchOneShot(harness, opts);
+}
+
+function launchOneShot(harness, {
+  label,
+  sessionId,
+  systemPrompt,
+  prompt,
+  model,
+  onEvent,
+  onClose,
+  onSpawn,
+}) {
+  if (typeof harness.build !== "function") {
+    throw new Error(`harness ${harness.name} has no build()`);
+  }
+  if (harness.writeInstructions) harness.writeInstructions(systemPrompt);
+
+  const resumeId = resumeIds.get(sessionId) || null;
+  const { cmd, args, env } = harness.build({
+    prompt,
+    model: model || settings.OPENAI_MODEL,
+    resumeId,
+  });
+  console.log(
+    `[${label}] Launching ${harness.name}${resumeId ? ` (resumed ${resumeId})` : ""} — ${cmd} ${args.filter((a) => a !== prompt).join(" ")}`,
+  );
+
+  const proc = spawn(cmd, args, {
+    env,
+    cwd: process.env.HOME || "/home/agent",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  lastLaunch.set(sessionId, { harness, label, sessionId, systemPrompt, model, onEvent, onClose, onSpawn });
+  if (onSpawn) onSpawn(proc);
+
+  let buf = "";
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk.toString();
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(line);
+      } catch {}
+      if (parsed && typeof parsed === "object") {
+        const rid = harness.resumeIdFrom ? harness.resumeIdFrom(parsed) : null;
+        if (rid) resumeIds.set(sessionId, rid);
+        const translated = harness.translate ? harness.translate(parsed) : null;
+        if (translated) onEvent(JSON.stringify(translated), proc);
+      } else if (harness.translateLine) {
+        const translated = harness.translateLine(line);
+        if (translated) onEvent(JSON.stringify(translated), proc);
+      }
+    }
+  });
+
+  proc.stderr.on("data", (chunk) => {
+    const text = chunk.toString().trim();
+    if (!text) return;
+    console.error(`[${label}:err] ${text}`);
+    // Hermes reports the session id on stderr as well as in the result record.
+    const m = text.match(/session_id:\s*(\S+)/);
+    if (m) resumeIds.set(sessionId, m[1]);
+  });
+
+  proc.on("close", (code) => {
+    console.log(`[${label}] ${harness.name} exited with code ${code}`);
+    if (onClose) onClose(code, proc);
+  });
+
+  return proc;
+}
+
+// A follow-up prompt: pi keeps its stdin, the others start another turn that
+// resumes the same harness session.
+function sendAgentPrompt(prompt, sessionId) {
+  const last = lastLaunch.get(sessionId);
+  if (!last || last.harness.persistent) return sendRpcPrompt(prompt);
+  return launchOneShot(last.harness, { ...last, prompt });
+}
+
 module.exports = {
   SYSTEM_PROMPT,
   cleanupDesktop,
@@ -286,4 +395,7 @@ module.exports = {
   writeModelsJson,
   buildPiArgs,
   launchPiProcess,
+  launchAgentProcess,
+  sendAgentPrompt,
 };
+
