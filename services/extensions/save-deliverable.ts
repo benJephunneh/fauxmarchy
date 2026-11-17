@@ -11,7 +11,8 @@ import {
 import { join, extname } from "path";
 import { execFileSync } from "child_process";
 
-const DELIVERABLES_DIR = "/home/agent/deliverables";
+const HOME_DIR = process.env.HOME || "/home/agent";
+const DELIVERABLES_DIR = join(HOME_DIR, "deliverables");
 const TMP_DIR = "/tmp/deliverable-convert";
 
 // Extensions that require binary conversion when raw text/markdown is provided
@@ -202,11 +203,11 @@ export default function (pi: ExtensionAPI) {
       "Markdown is best for simple reports; for highly stylized reports, provide full HTML/CSS content " +
       "or create an HTML file and pass it as source_path so layout, typography, colors, and tables are preserved. " +
       "To create a PDF that includes screenshots/images, put Markdown image references in content " +
-      "such as ![Screenshot](/home/agent/deliverables/screenshot.png); do not save a screenshot PNG with a .pdf filename.",
+      `such as ![Screenshot](${DELIVERABLES_DIR}/screenshot.png); do not save a screenshot PNG with a .pdf filename.`,
     parameters: Type.Object({
       filename: Type.String({
         description:
-          "The output filename (e.g. 'report.pdf', 'results.csv'). Will be saved to /home/agent/deliverables/",
+          `The output filename (e.g. 'report.pdf', 'results.csv'). Will be saved to ${DELIVERABLES_DIR}/`,
       }),
       source_path: Type.Optional(
         Type.String({
@@ -221,7 +222,7 @@ export default function (pi: ExtensionAPI) {
             "Text/markdown content to write. For binary formats like .pdf, .docx, .xlsx, " +
             "the markdown is automatically converted to the proper format. " +
             "For highly styled PDFs/reports, HTML with inline CSS is supported and usually gives better control than Markdown. " +
-            "For PDFs with screenshots, include image Markdown like ![Article screenshot](/home/agent/deliverables/article_screenshot.png). " +
+            `For PDFs with screenshots, include image Markdown like ![Article screenshot](${DELIVERABLES_DIR}/article_screenshot.png). ` +
             "For text files (.txt, .md, .csv, .html, .json), content is written as-is.",
         }),
       ),

@@ -334,8 +334,15 @@ EOF
 chmod 0755 /usr/local/bin/agent-health-check
 
 log "Installing accessibility helpers"
-install -m 0755 /tmp/a11y-harvest.py /usr/local/bin/a11y-harvest 2>/dev/null || true
-install -m 0755 /tmp/a11y-action.py /usr/local/bin/a11y-action 2>/dev/null || true
+# These are the whole input path; a missing one makes the tools fail later, so
+# say so now instead of installing what is there and carrying on.
+for f in a11y-harvest a11y-action a11y-window a11y-tree; do
+  if [ -f "/tmp/$f.py" ]; then
+    install -m 0755 "/tmp/$f.py" "/usr/local/bin/$f"
+  else
+    log "WARNING: /tmp/$f.py was not staged; /usr/local/bin/$f will be missing"
+  fi
+done
 if [ -f /tmp/curl-wrapper.sh ]; then
   install -m 0755 /tmp/curl-wrapper.sh /usr/local/bin/curl
 fi

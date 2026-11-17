@@ -6,7 +6,7 @@ const QEMU_HOST_GATEWAY = "10.0.2.2";
 // Default location of the per-agent .env inside the VM. The open-computer CLI scp's
 // agents/<name>/.env here on boot so each agent VM can deterministically
 // override values from the service-level .env.
-const DEFAULT_AGENT_ENV = "/home/agent/agent.env";
+const DEFAULT_AGENT_ENV = path.join(process.env.HOME || "/home/agent", "agent.env");
 
 function parseEnvFile(envPath) {
   const entries = [];

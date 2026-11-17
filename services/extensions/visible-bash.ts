@@ -90,19 +90,14 @@ export default function (pi: ExtensionAPI) {
         { mode: 0o755 }
       );
 
-      // Open a visible xfce4-terminal on DISPLAY=:0 running the wrapper
+      // Open a visible terminal window running the wrapper. foot is Omarchy's
+      // terminal; a Wayland client inherits the session, so no DISPLAY.
       const termTitle = `$ ${command.length > 80 ? command.slice(0, 77) + "..." : command}`;
       const termProc = spawn(
-        "xfce4-terminal",
-        [
-          "--disable-server",
-          "--title",
-          termTitle,
-          "--command",
-          wrapperScript,
-        ],
+        "foot",
+        ["-T", termTitle, "-a", "org.omarchy.terminal-visible", "-e", wrapperScript],
         {
-          env: { ...process.env, DISPLAY: process.env.DISPLAY || ":99" },
+          env: { ...process.env, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" },
           stdio: "ignore",
         }
       );

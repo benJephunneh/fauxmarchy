@@ -190,11 +190,20 @@ export default function (pi: ExtensionAPI) {
 
       // Fallback: window exists but page state harvest failed
       try {
-        const wmList = execSync("DISPLAY=:0 wmctrl -l 2>/dev/null", {
-          encoding: "utf8",
-          env: { ...process.env, DISPLAY: ":0" },
-        });
-        if (wmList.toLowerCase().includes("chromium")) {
+        const clients = JSON.parse(
+          execSync("hyprctl clients -j", {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${typeof process.getuid === "function" ? process.getuid() : 1000}`,
+              WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1",
+            },
+          }) || "[]",
+        ) as Array<{ class?: string; title?: string }>;
+        const hasChromium = clients.some((c) =>
+          `${c.class || ""} ${c.title || ""}`.toLowerCase().includes("chromium"),
+        );
+        if (hasChromium) {
           return {
             content: [
               {

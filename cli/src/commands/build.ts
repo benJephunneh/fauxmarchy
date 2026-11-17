@@ -3,7 +3,7 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import {
-  SERVICE_DIR, SETUP_DIR, VM_USER, BASE_DISK, BASE_DIR,
+  SERVICE_DIR, SETUP_DIR, VM_USER, VM_HOME, VM_UID, BASE_DISK, BASE_DIR,
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
 import { basePidfile, baseMonitorSock } from '../registry.js';
@@ -128,36 +128,25 @@ export function registerBuildCommand(program: Command): void {
       );
 
       info('  Updating systemd units...');
-      const mountUnit = `[Unit]
-Description=Mount 9p open-computer service directory (dev mode)
-DefaultDependencies=no
-After=local-fs.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'mount -t 9p -o trans=virtio,version=9p2000.L,msize=104857600 open-computer_service /opt/open-computer 2>/dev/null; true'
-
-[Install]
-WantedBy=multi-user.target`;
-
       const openComputerUnit = `[Unit]
 Description=open-computer orchestration service
-After=novnc.service open-computer-mount.service
-Wants=novnc.service open-computer-mount.service
+After=graphical-session.target wayvnc.service
+Wants=wayvnc.service
 
 [Service]
 Type=simple
-User=agent
+User=${VM_USER}
 WorkingDirectory=/opt/open-computer
 ExecStart=/opt/open-computer/start-service.sh
 Restart=always
 RestartSec=3
-Environment=HOME=/home/agent
+Environment=HOME=${VM_HOME}
+Environment=XDG_RUNTIME_DIR=/run/user/${VM_UID}
+Environment=WAYLAND_DISPLAY=wayland-1
 Environment=PORT=8080
 
 [Install]
-WantedBy=graphical.target`;
+WantedBy=multi-user.target`;
 
       const mmUnit = `[Unit]
 Description=Memory Manager Web UI
@@ -165,12 +154,12 @@ After=network.target
 
 [Service]
 Type=simple
-User=agent
+User=${VM_USER}
 WorkingDirectory=/opt/open-computer/memory-manager
 ExecStart=/opt/open-computer/memory-manager/start.sh
 Restart=always
 RestartSec=3
-Environment=HOME=/home/agent
+Environment=HOME=${VM_HOME}
 Environment=PORT=8090
 
 [Install]
@@ -181,12 +170,11 @@ WantedBy=multi-user.target`;
         sshRun(BASE_SSH_PORT, VM_USER, `echo '${escaped}' | sudo tee ${dest} > /dev/null`);
       };
 
-      writeUnit(mountUnit, '/etc/systemd/system/open-computer-mount.service');
       writeUnit(openComputerUnit, '/etc/systemd/system/open-computer.service');
       writeUnit(mmUnit, '/etc/systemd/system/memory-manager.service');
 
       sshRun(BASE_SSH_PORT, VM_USER,
-        'sudo systemctl daemon-reload && sudo systemctl enable open-computer-mount memory-manager && sudo systemctl restart open-computer memory-manager',
+        'sudo systemctl daemon-reload && sudo systemctl enable open-computer memory-manager && sudo systemctl restart open-computer memory-manager',
       );
 
       // ── 4. Shut down ───────────────────────────────────────────────────────

@@ -30,12 +30,26 @@ def _normalize(s):
     return s.lower().replace(" ", "").replace("-", "").replace("_", "")
 
 
-def _xenv():
-    return {
+def _session_env():
+    """Environment for Wayland clients: hyprctl and wtype need the session, not
+    a DISPLAY. The signature is not exported to most systemd units, so find the
+    one Hyprland created."""
+    env = {
         **os.environ,
-        "DISPLAY": ":0",
-        "DBUS_SESSION_BUS_ADDRESS": os.environ.get("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+        "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY") or "wayland-1",
+        "DBUS_SESSION_BUS_ADDRESS": os.environ.get(
+            "DBUS_SESSION_BUS_ADDRESS", f"unix:path={os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'}/bus"
+        ),
     }
+    if not env.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        try:
+            sigs = sorted(os.listdir(os.path.join(env["XDG_RUNTIME_DIR"], "hypr")))
+        except OSError:
+            sigs = []
+        if sigs:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = sigs[0]
+    return env
 
 
 def find_app(name):
@@ -108,22 +122,46 @@ def read_text(node):
     return ""
 
 
-def find_window_id(app_node):
-    """Get X11 window ID for the app via xdotool (class name then title fallback)."""
+def find_window(app_node):
+    """Resolve the app's toplevel through hyprctl.
+
+    X11 window ids do not exist here, so everything returns the compositor's
+    address plus the geometry, which is also what grim crops with.
+    """
     app_name = app_node.get_name() or ""
-    env = _xenv()
-    for strategy in [
-        ["xdotool", "search", "--classname", app_name.lower()],
-        ["xdotool", "search", "--name", app_name],
-    ]:
-        try:
-            r = subprocess.run(strategy, capture_output=True, text=True, timeout=3, env=env)
-            ids = [x for x in r.stdout.strip().split("\n") if x.strip()]
-            if ids:
-                return ids[-1]  # most recently created window
-        except Exception:
-            pass
-    return None
+    try:
+        r = subprocess.run(
+            ["python3", "/usr/local/bin/a11y-window", "geometry", app_name],
+            capture_output=True, text=True, timeout=8, env=_session_env(),
+        )
+        data = json.loads(r.stdout or "{}")
+        return None if data.get("error") else data
+    except Exception:
+        return None
+
+
+# xdotool spelled modifiers one way; wtype takes XKB keysym names.
+_MODIFIERS = {
+    "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "alt",
+    "shift": "shift", "super": "Super", "win": "Super", "cmd": "Super", "meta": "Super",
+}
+
+
+def _wtype_key_args(combo):
+    """Translate an xdotool-style key string into wtype arguments.
+
+    'ctrl+shift+t' -> ['-M','ctrl','-M','shift','-k','t']
+    'Return'       -> ['-k','Return']
+    """
+    parts = [p for p in (combo or "").split("+") if p != ""]
+    if not parts:
+        return None
+    *mods, key = parts
+    args = []
+    for m in mods:
+        args += ["-M", _MODIFIERS.get(m.lower(), m)]
+    args += ["-k", key]
+    return args
 
 
 # ── action implementations ────────────────────────────────────────────────────
@@ -231,97 +269,79 @@ def do_focus(app_node, label):
         return {"error": f"Focus failed on '{label}': {e}"}
 
 
-def do_key(app_node, keyname):
-    """Send a key or hotkey to the app window (xdotool syntax: Return, ctrl+s, alt+F4, etc.)."""
-    env = _xenv()
-    wid = find_window_id(app_node)
+def _focus(app_node):
+    """Raise the app's window and confirm the compositor did it."""
+    win = find_window(app_node)
+    if not win:
+        return None, {"error": f"Window for '{app_node.get_name()}' not found"}
     try:
-        if wid:
-            subprocess.run(
-                ["xdotool", "windowfocus", "--sync", wid, "key", "--clearmodifiers", keyname],
-                capture_output=True, timeout=5, env=env, check=True,
-            )
-        else:
-            subprocess.run(
-                ["xdotool", "key", "--clearmodifiers", keyname],
-                capture_output=True, timeout=5, env=env, check=True,
-            )
-        return {"ok": True, "key": keyname}
-    except subprocess.CalledProcessError as e:
-        return {"error": f"key failed: {(e.stderr or b'').decode().strip()}"}
+        r = subprocess.run(
+            ["python3", "/usr/local/bin/a11y-window", "focus", app_node.get_name() or ""],
+            capture_output=True, text=True, timeout=8, env=_session_env(),
+        )
+        data = json.loads(r.stdout or "{}")
+        if data.get("error"):
+            return None, data
+    except Exception as e:
+        return None, {"error": f"focus failed: {e}"}
+    return win, None
+
+
+def do_key(app_node, keyname):
+    """Send a key or hotkey to the app window (xdotool-style names: Return, ctrl+s)."""
+    args = _wtype_key_args(keyname)
+    if not args:
+        return {"error": "empty key"}
+    win, err = _focus(app_node)
+    if err:
+        return err
+    try:
+        r = subprocess.run(["wtype", *args], capture_output=True, text=True, timeout=10, env=_session_env())
+        if r.returncode != 0:
+            return {"error": f"wtype failed: {(r.stderr or '').strip()}"}
+        return {"ok": True, "key": keyname, "window": win.get("class")}
     except Exception as e:
         return {"error": str(e)}
 
 
 def do_type(app_node, text):
-    """Type text via keyboard events — fallback when EditableText is unavailable."""
-    env = _xenv()
-    wid = find_window_id(app_node)
+    """Type text as key events — fallback when EditableText is unavailable."""
+    win, err = _focus(app_node)
+    if err:
+        return err
     try:
-        if wid:
-            subprocess.run(
-                ["xdotool", "windowfocus", "--sync", wid,
-                 "type", "--clearmodifiers", "--delay", "20", text],
-                capture_output=True, timeout=15, env=env, check=True,
-            )
-        else:
-            subprocess.run(
-                ["xdotool", "type", "--clearmodifiers", "--delay", "20", text],
-                capture_output=True, timeout=15, env=env, check=True,
-            )
-        return {"ok": True, "typed": text[:80]}
-    except subprocess.CalledProcessError as e:
-        return {"error": f"type failed: {(e.stderr or b'').decode().strip()}"}
+        # `--` keeps text starting with a dash literal; wtype does not shell-expand.
+        r = subprocess.run(["wtype", "--", text], capture_output=True, text=True, timeout=30, env=_session_env())
+        if r.returncode != 0:
+            return {"error": f"wtype failed: {(r.stderr or '').strip()}"}
+        return {"ok": True, "typed": text[:80], "window": win.get("class")}
     except Exception as e:
         return {"error": str(e)}
 
 
 def do_scroll(app_node, direction, amount=3):
-    """Scroll within the app's scroll area using xdotool mouse wheel events."""
-    btn_map = {"up": "4", "down": "5", "left": "6", "right": "7"}
-    btn = btn_map.get(direction.lower())
-    if not btn:
+    """Scroll the focused pane with Page keys.
+
+    Wayland has no synthetic wheel events from a shell tool, so a tick is a
+    Page_Up/Page_Down press on the focused window. Left/right use the arrow
+    keys, which move one step at a time.
+    """
+    key_map = {"up": "Page_Up", "down": "Page_Down", "left": "Left", "right": "Right"}
+    key = key_map.get(direction.lower())
+    if not key:
         return {"error": f"Unknown direction '{direction}'. Use: up, down, left, right"}
 
-    # Find the best scroll target: prefer scroll pane / list / text area
-    nodes = []
-    collect_all(app_node, nodes)
-    target_ext = None
-    for n in nodes:
-        try:
-            role = n.get_role_name()
-            if role in ("scroll pane", "viewport", "list", "text", "tree", "table"):
-                ext = get_extents(n)
-                if ext and ext["w"] > 50 and ext["h"] > 50:
-                    target_ext = ext
-                    break
-        except Exception:
-            pass
+    win, err = _focus(app_node)
+    if err:
+        return err
 
-    # Fall back to the app's first top-level window
-    if not target_ext:
-        try:
-            for i in range(app_node.get_child_count()):
-                ch = app_node.get_child_at_index(i)
-                if ch and ch.get_role_name() in ("frame", "dialog", "window"):
-                    target_ext = get_extents(ch)
-                    if target_ext:
-                        break
-        except Exception:
-            pass
-
-    if not target_ext:
-        return {"error": "Could not find a scrollable area in the app"}
-
-    env = _xenv()
+    ticks = max(1, int(amount))
     try:
-        for _ in range(int(amount)):
-            subprocess.run(
-                ["xdotool", "mousemove", str(target_ext["x"]), str(target_ext["y"]),
-                 "click", btn],
-                capture_output=True, timeout=5, env=env,
-            )
-        return {"ok": True, "direction": direction, "ticks": int(amount)}
+        for _ in range(ticks):
+            r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=10, env=_session_env())
+            if r.returncode != 0:
+                return {"error": f"wtype failed: {(r.stderr or '').strip()}"}
+        return {"ok": True, "direction": direction, "ticks": ticks, "key": key, "window": win.get("class")}
     except Exception as e:
         return {"error": str(e)}
 

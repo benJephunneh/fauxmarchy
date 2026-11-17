@@ -91,9 +91,41 @@ falls back to the bundle, and runs without nodemon when it is absent.
 ./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
 ```
 
-Accessibility works over AT-SPI (click, fill, set value). Keys and typing go
-through `hyprctl dispatch` for focus plus `wtype`, because xdotool does not exist
-on Wayland and element coordinates are not reported by Wayland clients.
+## Input and accessibility
+
+Everything that used X11 is now Wayland-native, because none of it exists here:
+
+| Was (Debian/X11) | Is (Omarchy/Wayland) |
+| --- | --- |
+| `xdotool key` | focus by address, then `wtype -M ctrl -k s` |
+| `xdotool type` | `wtype -- "text"` |
+| `xdotool click 4/5` (wheel) | `Page_Up`/`Page_Down` on the focused pane |
+| `wmctrl -l` | `hyprctl clients -j` |
+| `import -window <id>` | `grim -g "x,y wxh"` from the window's geometry |
+
+```
+a11y-window list                  # every mapped toplevel, most recent first
+a11y-window focus <app>           # hl.dsp.focus by address
+a11y-window geometry <app>        # "x,y wxh" for grim
+a11y-action <app> click|fill|...  # AT-SPI, unchanged
+a11y-action <app> key|type|scroll # focus, then wtype
+```
+
+Three consequences worth knowing:
+
+- **Element actions stay AT-SPI.** `click`, `fill`, `set_value`, `select` and
+  `do_action` invoke the accessibility action, so they never need coordinates —
+  which Wayland clients do not expose anyway.
+- **There is no synthetic pointer.** A shell tool cannot move the cursor or emit
+  wheel events on wlroots. Scrolling is therefore Page keys on the focused
+  window, and there is no click-at-x,y tool.
+- **Focus is per window, not per element.** `wtype` types into whatever the
+  compositor has focused, so every key/type call raises the target window first.
+
+The health check proves the input path is real by reading `/proc/bus/input/devices`
+for the QEMU USB keyboard — the failure mode we hit was focus dispatches
+returning `ok` and `wtype` exiting 0 while nothing typed.
+
 
 ## Troubleshooting
 

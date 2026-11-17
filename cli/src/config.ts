@@ -44,6 +44,8 @@ export const DISK_SIZE = '40G';
 // every path in the service layer matches what the image already has.
 export const VM_USER = 'omarchy';
 export const VM_HOME = `/home/${VM_USER}`;
+// The published image creates omarchy as uid 1000; XDG_RUNTIME_DIR follows it.
+export const VM_UID = 1000;
 export const VM_AGENT_ENV = `${VM_HOME}/agent.env`;
 
 // ── Port allocation ──────────────────────────────────────────────────────────

@@ -4,3 +4,4 @@ master/unpacked/
 agents/
 node_modules/
 dist/
+services/memory-manager/memory-manager.cjs

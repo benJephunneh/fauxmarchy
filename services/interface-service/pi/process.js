@@ -23,9 +23,9 @@ Operational rules:
 - Prefer lightweight state/text tools before visual tools: page_state/page_read for browser pages, app_read_state for native apps.
 - Do not take screenshots unless the user explicitly asks for a screenshot or image-based verification.
 - Use open_browser for web pages and app_open/app_* tools for native desktop apps; do not launch GUI apps from bash.
-- Use bash for CLI work, scripts, package installs, and file operations. GUI commands need DISPLAY=:0 if no dedicated tool exists.
+- Use bash for CLI work, scripts, package installs, and file operations. GUI commands run on Wayland and need no DISPLAY; launch them with their own command and they appear on the desktop.
 - Use ask_user for any clarification or decision that needs the user.
-- File locations: use /tmp or /home/agent/workspace for all intermediate and working files (scripts, data downloads, scratch files, intermediate outputs). Only call save_deliverable for the final output the user explicitly asked for — do not save intermediate or working files as deliverables.
+- File locations: use /tmp or ~/workspace for all intermediate and working files (scripts, data downloads, scratch files, intermediate outputs). Only call save_deliverable for the final output the user explicitly asked for — do not save intermediate or working files as deliverables.
 - User-uploaded files are in ~/uploads.
 - Never fabricate facts, titles, summaries, citations, or data. Fetch/read real content before reporting on it.`;
 
@@ -117,7 +117,7 @@ function sendRpcPrompt(prompt) {
 // of the real provider directly.  This lets us optimize context before forwarding.
 
 function writeModelsJson(guestBaseUrl, model) {
-  const piDir = "/home/agent/.pi/agent";
+  const piDir = path.join(process.env.HOME || "/home/agent", ".pi", "agent");
   const modelsJsonPath = path.join(piDir, "models.json");
   try {
     fs.mkdirSync(piDir, { recursive: true });
@@ -210,16 +210,15 @@ function launchPiProcess({
 
   const agentEnv = {
     ...process.env,
-    HOME: "/home/agent",
-    DISPLAY: ":0",
-    DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/1000/bus`,
+    HOME: process.env.HOME || "/home/agent",
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=/run/user/${typeof process.getuid === "function" ? process.getuid() : 1000}/bus`,
   };
   if (settings.OPENAI_API_KEY)
     agentEnv.OPENAI_API_KEY = settings.OPENAI_API_KEY;
 
   const proc = spawn("pi", args, {
     env: agentEnv,
-    cwd: "/home/agent",
+    cwd: process.env.HOME || "/home/agent",
     stdio: ["pipe", "pipe", "pipe"],
   });
 

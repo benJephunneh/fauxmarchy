@@ -3,16 +3,17 @@ import { Type } from "typebox";
 import { execFileSync, spawn, type ExecFileSyncOptions } from "child_process";
 import { dirname, extname, isAbsolute, join } from "path";
 
-const DELIVERABLES_DIR = "/home/agent/deliverables";
+const HOME_DIR = process.env.HOME || "/home/agent";
+const DELIVERABLES_DIR = join(HOME_DIR, "deliverables");
 
 // Directories searched for .desktop entries. Includes both system and
 // per-user flatpak exports so user-installed flatpaks (e.g. `flatpak install`
 // without root) are discoverable.
 const APP_DIRS = [
   "/usr/share/applications",
-  "/home/agent/.local/share/applications",
+  join(HOME_DIR, ".local/share/applications"),
   "/var/lib/flatpak/exports/share/applications",
-  "/home/agent/.local/share/flatpak/exports/share/applications",
+  join(HOME_DIR, ".local/share/flatpak/exports/share/applications"),
 ].join(" ");
 
 function execWithStderr(cmd: string, args: string[], opts: ExecFileSyncOptions): string {
@@ -28,6 +29,17 @@ function execWithStderr(cmd: string, args: string[], opts: ExecFileSyncOptions):
 
 const A11Y_HARVEST = "/usr/local/bin/a11y-harvest";
 const A11Y_ACTION = "/usr/local/bin/a11y-action";
+const A11Y_WINDOW = "/usr/local/bin/a11y-window";
+
+// Wayland has no DISPLAY. Every helper needs the session bus plus the
+// compositor socket; the helpers find HYPRLAND_INSTANCE_SIGNATURE themselves.
+const UID = typeof process.getuid === "function" ? process.getuid() : 1000;
+const SESSION_ENV = {
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${UID}`,
+  WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1",
+  DBUS_SESSION_BUS_ADDRESS:
+    process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=/run/user/${UID}/bus`,
+};
 
 const PYTHON_OPTS = {
   encoding: "utf8" as const,
@@ -35,8 +47,7 @@ const PYTHON_OPTS = {
   maxBuffer: 1024 * 1024,
   env: {
     ...process.env,
-    DISPLAY: ":0",
-    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || "unix:path=/run/user/1000/bus",
+    ...SESSION_ENV,
     GTK_MODULES: "gail:atk-bridge",
     NO_AT_BRIDGE: "0",
   },
@@ -44,7 +55,7 @@ const PYTHON_OPTS = {
 
 function normalizeScreenshotSavePath(input: string | undefined, ts: number): string {
   let savePath = input?.trim() || `${DELIVERABLES_DIR}/screenshot-${ts}.png`;
-  savePath = savePath.replace(/^~/, "/home/agent");
+  savePath = savePath.replace(/^~/, HOME_DIR);
   if (!isAbsolute(savePath)) savePath = join(DELIVERABLES_DIR, savePath);
 
   const ext = extname(savePath).toLowerCase();
@@ -578,6 +589,40 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  // ─── app_windows ───
+  pi.registerTool({
+    name: "app_windows",
+    label: "List Open Windows",
+    description:
+      "List the desktop's open windows with their class, title, position and size. " +
+      "Use it to find the app name that app_click, app_fill, app_key and app_screenshot expect, " +
+      "or to check what is actually open before acting.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId: string, _params: unknown, _signal: unknown, _onUpdate: unknown, _ctx: unknown) {
+      try {
+        const raw = execWithStderr("python3", [A11Y_WINDOW, "list"], PYTHON_OPTS);
+        const data = JSON.parse(raw);
+        if (data.error) {
+          return { content: [{ type: "text", text: `Window list failed: ${data.error}` }], details: {} };
+        }
+        const windows = data.windows || [];
+        if (windows.length === 0) {
+          return { content: [{ type: "text", text: "No windows are open." }], details: {} };
+        }
+        const lines = windows.map(
+          (w: any) =>
+            `  • ${w.class || "(no class)"} — "${w.title}" at ${w.x},${w.y} ${w.w}x${w.h}`,
+        );
+        return {
+          content: [{ type: "text", text: `Open windows (${windows.length}):\n${lines.join("\n")}` }],
+          details: {},
+        };
+      } catch (err: unknown) {
+        return { content: [{ type: "text", text: `Error: ${(err as Error).message}` }], details: {} };
+      }
+    },
+  });
+
   // ─── app_key ───
   pi.registerTool({
     name: "app_key",
@@ -586,14 +631,16 @@ export default function (pi: ExtensionAPI) {
       "Send a key press or keyboard shortcut to a desktop app. " +
       "Use for navigation (Tab, Return, Escape), arrow keys (Up, Down, Left, Right), " +
       "undo (ctrl+z), save (ctrl+s), copy/paste (ctrl+c, ctrl+v), close (ctrl+w), etc. " +
-      "Key names follow xdotool syntax. NOT for Chromium — use page_click/page_type there.",
+      "Key names follow X keysym spelling: Return, Escape, Tab, Up, Down, Left, Right, " +
+      "BackSpace, Delete, space, F1–F12, and combos like ctrl+s, ctrl+shift+t, alt+F4, super+d. " +
+      "NOT for Chromium — use page_click/page_type there.",
     parameters: Type.Object({
       app: Type.String({
         description: "App name or substring (e.g. 'calculator', 'mousepad')",
       }),
       key: Type.String({
         description:
-          "Key name in xdotool syntax. Examples: Return, Escape, Tab, Up, Down, Left, Right, " +
+          "Key name in X keysym spelling. Examples: Return, Escape, Tab, Up, Down, Left, Right, " +
           "BackSpace, Delete, ctrl+s, ctrl+z, ctrl+a, ctrl+c, ctrl+v, alt+F4, super+d",
       }),
     }),
@@ -798,7 +845,7 @@ export default function (pi: ExtensionAPI) {
       save_path: Type.Optional(
         Type.String({
           description:
-            "File path to save the screenshot PNG to. Relative paths are saved under /home/agent/deliverables. " +
+            `File path to save the screenshot PNG to. Relative paths are saved under ${DELIVERABLES_DIR}. ` +
             "The base64 image is always returned regardless.",
         })
       ),
@@ -807,20 +854,25 @@ export default function (pi: ExtensionAPI) {
       try {
         const ts = Date.now();
         const tmpFile = `/tmp/screenshot-${ts}.png`;
-        const env = { ...process.env, DISPLAY: ":0" };
+        const env = { ...process.env, ...SESSION_ENV };
         const savePath = normalizeScreenshotSavePath(params.save_path, ts);
 
         if (params.window) {
-          // Find window ID by title
-          const wmList = execFileSync("bash", [
-            "-c",
-            `DISPLAY=:0 wmctrl -l | grep -i "${params.window.replace(/"/g, '\\"')}" | head -1 | awk '{print $1}'`,
-          ], { encoding: "utf8", env, timeout: 5000 }).trim();
-
-          if (!wmList) {
-            const allWindows = execFileSync("bash", [
-              "-c", "DISPLAY=:0 wmctrl -l | awk '{$1=$2=$3=\"\"; print substr($0,4)}'",
-            ], { encoding: "utf8", env, timeout: 5000 }).trim();
+          // Wayland has no window ids to hand to an X11 capture tool: ask the
+          // compositor where the window is and crop grim to that rectangle.
+          const geo = JSON.parse(
+            execWithStderr("python3", [A11Y_WINDOW, "geometry", params.window], PYTHON_OPTS),
+          );
+          if (geo.error) {
+            let allWindows = "";
+            try {
+              const list = JSON.parse(
+                execWithStderr("python3", [A11Y_WINDOW, "list"], PYTHON_OPTS),
+              );
+              allWindows = (list.windows || [])
+                .map((w: any) => w.title || w.class)
+                .join("\n");
+            } catch {}
             return {
               content: [{
                 type: "text",
@@ -829,10 +881,9 @@ export default function (pi: ExtensionAPI) {
               details: {},
             };
           }
-
-          execFileSync("import", ["-window", wmList, tmpFile], { env, timeout: 10000 });
+          execFileSync("grim", ["-g", geo.geometry, tmpFile], { env, timeout: 15000 });
         } else {
-          execFileSync("import", ["-window", "root", tmpFile], { env, timeout: 10000 });
+          execFileSync("grim", [tmpFile], { env, timeout: 15000 });
         }
 
         // Save to final destination
