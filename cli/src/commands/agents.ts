@@ -4,9 +4,10 @@ import { Command } from 'commander';
 import { BASE_DISK, DISK_SIZE, VM_USER } from '../config.js';
 import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
-  nextIndex, listAgents, pidfilePath, monitorSockPath,
+  updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath,
 } from '../registry.js';
 import { isRunning, readPid, killPid, qemuImgCreate, removeMonitorSock } from '../vm.js';
+import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand } from './control.js';
 
@@ -16,6 +17,9 @@ function createAgentKey(dir: string): void {
   const r = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'agent', '-f', key]);
   if (r.status !== 0) jsonErr('ssh-keygen failed while creating the agent key.');
 }
+
+/** Harnesses the guest service knows about (services/interface-service/harnesses). */
+const HARNESS_NAMES = ['pi', 'hermes', 'omarchy'];
 
 /**
  * The guest's service reads this file on boot, so the harness choice travels
@@ -54,14 +58,20 @@ export function registerAgentCommands(program: Command): void {
       const index = nextIndex();
       fs.mkdirSync(dir, { recursive: true });
 
+      const harness = opts.harness ?? 'pi';
+      if (!HARNESS_NAMES.includes(harness)) {
+        jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
+        return;
+      }
+
       // A thin overlay on the golden image: each agent carries only its delta.
       if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) {
         jsonErr('qemu-img create failed (overlay not created).');
       }
       createAgentKey(dir);
 
-      const agent = writeAgentJson(name, index, opts.harness ?? 'pi');
-      writeHarnessEnv(name, opts.harness ?? 'pi');
+      const agent = writeAgentJson(name, index, harness);
+      writeHarnessEnv(name, harness);
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
 
@@ -123,6 +133,7 @@ export function registerAgentCommands(program: Command): void {
           return {
             name: data.name,
             status: running ? 'running' : 'stopped',
+            harness: data.harness ?? 'pi',
             ssh_port: data.ssh_port,
             app_port: data.app_port,
             desktop_url: `http://localhost:${data.app_port}`,
@@ -139,12 +150,12 @@ export function registerAgentCommands(program: Command): void {
         return;
       }
 
-      const widths = { name: 16, status: 8, ssh: 8, app: 8, desktop: 26 };
+      const widths = { name: 16, status: 8, harness: 9, ssh: 8, app: 8, desktop: 26 };
       const line = (cells: string[]) => cells
         .map((c, i) => c.padEnd(Object.values(widths)[i]))
         .join(' ');
-      console.log(line(['NAME', 'STATUS', 'SSH', 'APP', 'DESKTOP']) + ' CREATED');
-      console.log(line(['----', '------', '---', '---', '-------']) + ' -------');
+      console.log(line(['NAME', 'STATUS', 'HARNESS', 'SSH', 'APP', 'DESKTOP']) + ' CREATED');
+      console.log(line(['----', '------', '-------', '---', '---', '-------']) + ' -------');
 
       for (const entry of names) {
         const data = readAgentJson(entry);
@@ -152,10 +163,78 @@ export function registerAgentCommands(program: Command): void {
         console.log(line([
           data.name,
           status,
+          data.harness ?? 'pi',
           `:${data.ssh_port}`,
           `:${data.app_port}`,
           `http://localhost:${data.app_port}`,
         ]) + ` ${data.created.split('T')[0]}`);
+      }
+    });
+
+  /**
+   * The harness is read by the guest's service at boot, so a change needs a
+   * restart to take effect; --restart does that through the agent's own SSH.
+   */
+  program
+    .command('harness <name> [harness]')
+    .description('Show or change the harness that runs an agent (pi, hermes, omarchy)')
+    .option('--restart', 'Restart the guest service so a change takes effect')
+    .action((name: string, harness: string | undefined, opts: { restart?: boolean }) => {
+      if (!agentExists(name)) {
+        jsonErr(`No agent named '${name}'.`);
+        return;
+      }
+      const data = readAgentJson(name);
+      const current = data.harness ?? 'pi';
+
+      if (!harness) {
+        if (isJsonMode()) {
+          jsonOk({ name, harness: current, running: isRunning(pidfilePath(name)) });
+        } else {
+          info(`${name}: harness is ${current}`);
+          info('Change it with: open-computer harness <name> <pi|hermes|omarchy> --restart');
+        }
+        return;
+      }
+
+      if (!HARNESS_NAMES.includes(harness)) {
+        jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
+        return;
+      }
+
+      const running = isRunning(pidfilePath(name));
+      updateAgentJson(name, { harness });
+      writeHarnessEnv(name, harness);
+
+      let restarted = false;
+      if (running) {
+        // The guest reads its own copy of the env file, so publish it there
+        // before restarting — otherwise the switch never leaves the host.
+        setSshKey(agentKeyPath(name));
+        const pushed = scpTo(
+          data.ssh_port, VM_USER, agentEnvPath(name), '/home/omarchy/agent.env', { silent: true },
+        );
+        if (!pushed) {
+          jsonErr(`Could not copy the harness setting into '${name}'.`);
+          return;
+        }
+        if (opts.restart) {
+          const r = sshRun(data.ssh_port, VM_USER, 'sudo -n systemctl restart open-computer');
+          restarted = r.ok;
+          if (!r.ok) jsonErr(`Could not restart the service in '${name}': ${r.output.trim()}`);
+        }
+      }
+
+      if (isJsonMode()) {
+        jsonOk({ name, harness, previous: current, running, restarted });
+        return;
+      }
+
+      info(`${name}: harness ${current} → ${harness}`);
+      if (restarted) {
+        info('Service restarted; the next prompt runs on the new harness.');
+      } else if (running) {
+        info('Takes effect on the next service restart (add --restart, or restart the guest).');
       }
     });
 }

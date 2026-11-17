@@ -59,6 +59,14 @@ export function readAgentJson(name: string): AgentJson {
   return JSON.parse(fs.readFileSync(agentJsonPath(name), 'utf8')) as AgentJson;
 }
 
+/** Edit an existing agent.json in place, leaving its other fields untouched. */
+export function updateAgentJson(name: string, patch: Partial<AgentJson>): AgentJson {
+  const current = readAgentJson(name);
+  const next = { ...current, ...patch };
+  fs.writeFileSync(agentJsonPath(name), JSON.stringify(next, null, 2) + '\n');
+  return next;
+}
+
 export function nextIndex(): number {
   if (!fs.existsSync(AGENTS_DIR)) return 0;
   let max = -1;

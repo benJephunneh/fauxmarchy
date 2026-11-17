@@ -147,6 +147,9 @@ WorkingDirectory=/opt/open-computer
 ExecStart=/opt/open-computer/start-service.sh
 Restart=always
 RestartSec=3
+# Written per agent by the CLI before the guest starts; the leading '-' keeps
+# the unit valid when an agent has no env file (harness then defaults to pi).
+EnvironmentFile=-${VM_HOME}/agent.env
 Environment=HOME=${VM_HOME}
 Environment=XDG_RUNTIME_DIR=/run/user/${VM_UID}
 Environment=WAYLAND_DISPLAY=wayland-1

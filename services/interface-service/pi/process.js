@@ -87,11 +87,27 @@ function cleanupDesktop() {
 // Each session gets its own file: /home/agent/logs/<sessionId>.jsonl
 // A cron job removes files older than 3 hours so the directory never bloats.
 
+/** Rotate at 16 MB, keeping one previous file. A three-step run writes ~18 MB. */
+const TRACE_MAX_BYTES = 16 * 1024 * 1024;
+let traceWrites = 0;
+
+function rotateTraceIfNeeded(logFile, force = false) {
+  // Checking every 200 entries keeps the stat() cost off the hot path.
+  if (!force && ++traceWrites % 200 !== 0) return;
+  try {
+    if (fs.statSync(logFile).size < TRACE_MAX_BYTES) return;
+    try { fs.unlinkSync(`${logFile}.2`); } catch {}
+    try { fs.renameSync(`${logFile}.1`, `${logFile}.2`); } catch {}
+    fs.renameSync(logFile, `${logFile}.1`);
+  } catch {}
+}
+
 function writeTrace(entry, sessionId) {
   const sid = sessionId || workspace.currentSessionId || AGENT_NAME;
   const logFile = path.join(LOGS_DIR, `${sid}.jsonl`);
   try {
     fs.mkdirSync(LOGS_DIR, { recursive: true });
+    rotateTraceIfNeeded(logFile);
     fs.appendFileSync(logFile, JSON.stringify(entry) + "\n");
   } catch {}
 }
@@ -391,6 +407,8 @@ module.exports = {
   SYSTEM_PROMPT,
   cleanupDesktop,
   writeTrace,
+  rotateTraceIfNeeded,
+  TRACE_MAX_BYTES,
   sendRpcPrompt,
   writeModelsJson,
   buildPiArgs,

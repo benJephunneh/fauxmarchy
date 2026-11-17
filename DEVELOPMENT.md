@@ -106,6 +106,14 @@ theme, remove the `<link>` in `index.html`.
 ./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
 ```
 
+## Logs
+
+Each session writes a JSON-lines trace to `~/logs/<session>.jsonl` in the guest.
+Every raw RPC event is recorded, so a three-step subagent run produces roughly
+18 MB — the file rotates at 16 MB into `.1`, with `.2` kept and older dropped.
+`writeTrace` only stats the file every 200 entries, so rotation costs nothing on
+the hot path. Inspecting a run is `grep '"phase":"synthesis"' ~/logs/agent.jsonl`.
+
 ## Input and accessibility
 
 Everything that used X11 is now Wayland-native, because none of it exists here:
@@ -195,11 +203,17 @@ be switched at runtime from the CLI without rebuilding the image.
 
 ```
 ./open-computer create <name> --harness pi|hermes|omarchy
+./open-computer harness <name>            # show the current harness
+./open-computer harness <name> hermes --restart
 ```
 
 The choice is recorded in `agents/<name>/agent.json` and written as
-`AGENT_HARNESS=` in the agent's `.env`, which the service reads on boot — so it
-travels with the agent instead of being baked into the image.
+`AGENT_HARNESS=` in the agent's `.env`. The CLI copies that file into the guest
+as `~/agent.env`, and the unit loads it with `EnvironmentFile=-` (optional, so an
+agent without one still boots on pi). Switching a running agent therefore means
+copying the file and restarting — which `harness` does; without `--restart` it
+reports that a restart is pending. Nothing about the harness is baked into the
+image.
 
 ```
 services/interface-service/harnesses/pi.js       long-lived RPC, argv built in pi/process.js
