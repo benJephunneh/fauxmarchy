@@ -80,8 +80,23 @@ backing file, so QEMU refuses a writable base image while an agent is running
 
 `services/` is copied to `/opt/open-computer` and its dependencies installed
 there (`npm install --omit=dev` in `interface-service` and `memory-manager`).
-`build` bakes the bundled variant. `start-service.sh` prefers the source tree and
-falls back to the bundle, and runs without nodemon when it is absent.
+`build` bakes the bundled variant. `start-service.sh` runs the bundle
+(`interface-service.cjs`) and only runs the source tree when `OC_DEV_SOURCE=1`,
+so a leftover source directory can never shadow a baked build.
+
+## The web UI
+
+The desktop UI is a single file, `services/public/index.html`, served from the
+guest's `/opt/open-computer/public`. Its own styling is upstream's and is left
+alone; the Omarchy look comes from `services/public/theme-omarchy.css`, loaded
+after the inline sheet so it wins on equal specificity.
+
+That file is deliberately limited to colour, type, radius and borders (Tokyo
+Night palette, Inter for UI, JetBrainsMono Nerd Font for mono, 8px radius), with
+`!important` on those properties only. Layout, markup and behaviour stay
+upstream's, so changes to `index.html` remain cherry-pickable. To restyle, edit
+the variables in `:root` — a new palette needs no other edits. To drop the
+theme, remove the `<link>` in `index.html`.
 
 ## Driving the guest
 

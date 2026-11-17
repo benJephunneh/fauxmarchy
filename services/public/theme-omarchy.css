@@ -1,0 +1,328 @@
+/* Omarchy theme — Tokyo Night.
+ *
+ * Loaded after the app's inline stylesheet so it wins on equal specificity.
+ * Kept to colour, type, radius and borders: layout and behaviour stay upstream's,
+ * so upstream changes to index.html remain cherry-pickable.
+ */
+
+:root {
+  --bg:            #1a1b26;
+  --bg-dark:       #16161e;
+  --bg-panel:      #1f2335;
+  --bg-elevated:   #24283b;
+  --bg-hover:      #2f3549;
+  --border:        #292e42;
+  --border-strong: #3b4261;
+
+  --fg:            #c0caf5;
+  --fg-muted:      #a9b1d6;
+  --fg-dim:        #565f89;
+
+  --blue:          #7aa2f7;
+  --cyan:          #7dcfff;
+  --green:         #9ece6a;
+  --amber:         #e0af68;
+  --red:           #f7768e;
+  --purple:        #bb9af7;
+
+  --radius:        8px;
+  --radius-sm:     6px;
+
+  --font-ui: "Inter", "Noto Sans", "Cantarell", system-ui, sans-serif;
+  --font-mono: "JetBrainsMono Nerd Font", "JetBrains Mono", "Fira Code",
+               "Iosevka", ui-monospace, monospace;
+}
+
+/* ---- surface + type ---- */
+
+body {
+  background: var(--bg) !important;
+  color: var(--fg) !important;
+  font-family: var(--font-ui) !important;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+header {
+  background: var(--bg-dark) !important;
+  border-bottom: 1px solid var(--border) !important;
+  padding: 12px 20px !important;
+}
+
+header h1 { color: var(--fg) !important; font-weight: 600 !important; }
+header h1 span { color: var(--fg-dim) !important; opacity: 1 !important; }
+
+#sidebar {
+  background: var(--bg-dark) !important;
+  border-left: 1px solid var(--border) !important;
+}
+
+#sidebar-resize-handle:hover { background: var(--blue) !important; }
+#desktop-container { background: var(--bg-dark) !important; }
+
+/* ---- status ---- */
+
+.status { color: var(--fg-muted) !important; }
+.status-dot { box-shadow: none !important; }
+.status-dot.connected, .status-dot.online { background: var(--green) !important; }
+.status-dot.disconnected { background: var(--red) !important; }
+
+/* ---- tabs ---- */
+
+#sidebar-tabs .tab {
+  background: transparent !important;
+  color: var(--fg-dim) !important;
+  font-family: var(--font-ui) !important;
+  font-weight: 500 !important;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0 !important;
+}
+
+#sidebar-tabs .tab:hover {
+  color: var(--fg-muted) !important;
+  background: var(--bg-panel) !important;
+}
+
+#sidebar-tabs .tab.active {
+  background: var(--bg) !important;
+  color: var(--blue) !important;
+  box-shadow: inset 0 -2px 0 var(--blue) !important;
+}
+
+/* ---- generic controls ---- */
+
+button, input, select, textarea {
+  font-family: var(--font-ui) !important;
+  border-radius: var(--radius-sm) !important;
+}
+
+input, textarea, select {
+  background: var(--bg-dark) !important;
+  color: var(--fg) !important;
+  border: 1px solid var(--border) !important;
+  caret-color: var(--blue) !important;
+}
+
+input:focus, textarea:focus, select:focus {
+  outline: none !important;
+  border-color: var(--blue) !important;
+  box-shadow: none !important;
+}
+
+button {
+  background: var(--bg-elevated) !important;
+  color: var(--fg) !important;
+  border: 1px solid var(--border-strong) !important;
+  transition: background-color 120ms ease, border-color 120ms ease !important;
+}
+
+button:hover {
+  background: var(--bg-hover) !important;
+  border-color: var(--blue) !important;
+  color: #fff !important;
+}
+
+#btn-config, #btn-upload, #btn-save-config, #btn-alert-dismiss {
+  border-radius: var(--radius-sm) !important;
+}
+
+/* ---- config panel ---- */
+
+#config-panel {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius) !important;
+  box-shadow: none !important;
+}
+
+#config-panel input, #config-panel select {
+  background: var(--bg-dark) !important;
+  border-color: var(--border) !important;
+  color: var(--fg) !important;
+  border-radius: var(--radius-sm) !important;
+}
+
+/* ---- chat ---- */
+
+.chat-bubble {
+  border-radius: var(--radius) !important;
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+}
+
+.chat-bubble.user {
+  background: var(--bg-elevated) !important;
+  color: var(--fg) !important;
+  border: 1px solid var(--border-strong) !important;
+}
+
+.chat-bubble.assistant {
+  background: transparent !important;
+  color: var(--fg-muted) !important;
+  border: 1px solid var(--border) !important;
+}
+
+.chat-ts { color: var(--fg-dim) !important; font-family: var(--font-mono) !important; }
+
+.chat-tool-hint {
+  background: var(--bg-panel) !important;
+  color: var(--fg-dim) !important;
+  border-radius: var(--radius-sm) !important;
+  font-family: var(--font-mono) !important;
+}
+
+/* ---- plan review ---- */
+
+.plan-review-card {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius) !important;
+}
+
+.plan-review-header { color: var(--fg) !important; }
+.plan-review-meta, .plan-review-reason { color: var(--fg-dim) !important; }
+.plan-review-title { color: var(--amber) !important; }
+
+/* ---- subagents ---- */
+
+.subagent-card, .subagent-card.parent, .subagent-card.step {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius) !important;
+}
+
+.subagent-card.parent { border-left: 2px solid var(--purple) !important; }
+.subagent-card.step   { border-left: 2px solid var(--blue) !important; }
+
+.subagent-title-text { color: var(--fg) !important; }
+.subagent-meta, .subagent-status, .subagent-title-row { color: var(--fg-dim) !important; }
+
+.subagent-log, .subagent-output {
+  background: var(--bg-dark) !important;
+  color: var(--fg-muted) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12px !important;
+}
+
+/* ---- deliverables ---- */
+
+#deliverables-header { color: var(--fg) !important; border-bottom: 1px solid var(--border) !important; }
+#deliverables-header .badge { background: var(--bg-elevated) !important; color: var(--blue) !important; }
+
+.deliverable-item {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius) !important;
+}
+
+.deliverable-item:hover { border-color: var(--border-strong) !important; }
+.deliverable-item a { color: var(--blue) !important; }
+.deliverable-name { color: var(--fg) !important; }
+.deliverable-desc, .deliverable-info { color: var(--fg-dim) !important; }
+
+/* ---- prompt bar ---- */
+
+#prompt-bar {
+  background: var(--bg-dark) !important;
+  border-top: 1px solid var(--border) !important;
+}
+
+#prompt-bar textarea {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--fg) !important;
+  border-radius: var(--radius) !important;
+  font-family: var(--font-ui) !important;
+  resize: none !important;
+}
+
+#prompt-bar textarea:focus { border-color: var(--blue) !important; }
+#prompt-bar .alert-label { color: var(--amber) !important; }
+
+.combo-btn .combo-main, .combo-btn .combo-toggle {
+  background: var(--bg-elevated) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--fg) !important;
+}
+
+.combo-btn .combo-menu {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
+
+.combo-btn .combo-menu button { border: none !important; border-radius: 0 !important; }
+.combo-btn .combo-menu button:hover { background: var(--bg-hover) !important; }
+.combo-btn .combo-menu button.active { color: var(--blue) !important; }
+.combo-btn .combo-menu .separator { background: var(--border) !important; }
+
+/* ---- logs ---- */
+
+#log, #vm-log {
+  background: var(--bg-dark) !important;
+  color: var(--fg-muted) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12px !important;
+}
+
+#log-tab-header button, #vmlog-tab-header button {
+  background: transparent !important;
+  border: 1px solid var(--border) !important;
+  color: var(--fg-dim) !important;
+  border-radius: var(--radius-sm) !important;
+}
+
+#log-tab-header button.active, #vmlog-tab-header button.active {
+  color: var(--blue) !important;
+  border-color: var(--blue) !important;
+}
+
+/* ---- misc ---- */
+
+.filter {
+  background: var(--bg-dark) !important;
+  color: var(--fg-muted) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm) !important;
+}
+
+.placeholder { color: var(--fg-dim) !important; }
+
+/* ---- scrollbars ---- */
+
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--fg-dim); }
+
+::selection { background: rgba(122, 162, 247, 0.35); color: #fff; }
+
+/* ---- leftovers from the stock palette ---- */
+
+#sidebar-tabs, #log-tab-header, #vmlog-tab-header { background: var(--bg-dark) !important; }
+#upload-progress { background: var(--bg-panel) !important; border: 1px solid var(--border) !important; }
+#upload-progress .upload-bar { background: var(--bg-dark) !important; }
+#upload-progress .upload-bar-fill, #upload-bar-fill { background: var(--blue) !important; }
+
+#usage-tokens.tok, #usage-badge .ctx-pct { color: var(--amber) !important; }
+#usage-badge span { color: var(--blue) !important; }
+#usage-badge .ctx-track { background: var(--bg-dark) !important; }
+#usage-badge .ctx-fill { background: var(--blue) !important; }
+
+.config-status.warn { color: var(--amber) !important; }
+.config-status.ok, .config-status.success { color: var(--green) !important; }
+.config-status.error { color: var(--red) !important; }
+
+#log .entry.error, #vm-log .entry.error { color: var(--red) !important; }
+#log .entry.warn,  #vm-log .entry.warn  { color: var(--amber) !important; }
+#log .entry.info,  #vm-log .entry.info  { color: var(--blue) !important; }
+
+#deliverables-header span { color: var(--fg) !important; font-weight: 600 !important; }
+#deliverables-header .badge { color: var(--blue) !important; }
