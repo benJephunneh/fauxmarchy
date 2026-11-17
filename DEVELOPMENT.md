@@ -198,9 +198,38 @@ turn and are translated into the same events the hypervisor already consumes
 `message_end`). A follow-up prompt resumes the harness session by id instead of
 writing to a stdin.
 
-Subagents, planning and delegation still require pi: they drive its RPC directly.
-Hermes gets the persona through `~/.agents/AGENTS.md`, because it has no
-`--system-prompt` flag and Omarchy links that one file into every harness.
+### Orchestration follows the harness
+
+`subagent-run.js`, `delegation.js` and `planning.js` call `launchAgentProcess`
+like the main session does, so children run on whatever `AGENT_HARNESS` names —
+a prompt does not silently mix harnesses. pi stays the reference implementation:
+it is the only one with a long-lived session and mid-step steering, and the
+subagent flow is designed around both.
+
+Adapters declare what callers may rely on, so the orchestration can degrade
+instead of assuming:
+
+```js
+pi      { persistent: true,  steer: true,  tools: "extensions" }
+hermes  { persistent: false, steer: false, tools: "mcp" }
+omarchy { persistent: false, steer: false, tools: "launcher" }
+```
+
+### Tools for non-pi harnesses
+
+pi loads `services/extensions/*.ts` through its own extension API. That API is
+one method — `registerTool` — so the same files are collected and served over
+MCP:
+
+```
+services/interface-service/mcp/server.ts  →  /opt/open-computer/mcp-server.cjs
+```
+
+`services/build.sh` bundles it; provisioning registers it once
+(`hermes mcp add open-computer --command node --args /opt/open-computer/mcp-server.cjs`).
+28 tools cross the bridge — the desktop, browser and deliverable surface — with
+no second implementation of any of them.
+
 
 
 

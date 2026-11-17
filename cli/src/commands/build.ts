@@ -74,6 +74,13 @@ export function registerBuildCommand(program: Command): void {
         sshRun(BASE_SSH_PORT, VM_USER, 'sudo mv /tmp/html-to-markdown.cjs /opt/open-computer/html-to-markdown.cjs');
       }
 
+      // Desktop tools over MCP, so harnesses other than pi get the same surface.
+      const mcpServer = path.join(SERVICE_DIR, 'dist', 'mcp-server.cjs');
+      if (fs.existsSync(mcpServer)) {
+        scpTo(BASE_SSH_PORT, VM_USER, mcpServer, '/tmp/mcp-server.cjs');
+        sshRun(BASE_SSH_PORT, VM_USER, 'sudo mv /tmp/mcp-server.cjs /opt/open-computer/mcp-server.cjs');
+      }
+
       info('  Uploading supporting files...');
       for (const f of ['cdp-eval.js', 'cdp-input.js', 'browser-harvest.js', 'html-to-markdown.js']) {
         const src = path.join(SERVICE_DIR, 'dist', 'interface-service', 'utils', f);

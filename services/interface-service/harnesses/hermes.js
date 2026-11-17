@@ -37,6 +37,8 @@ function writeInstructions(systemPrompt) {
 module.exports = {
   name: "hermes",
   persistent: false,
+  steer: false,
+  tools: "mcp",
   needsExtensionFlags: false,
 
   build({ prompt, model, resumeId }) {

@@ -1,6 +1,7 @@
 const { workspace } = require("../workspace");
 const { broadcast } = require("../broadcast");
-const { launchPiProcess, SYSTEM_PROMPT, cleanupDesktop, writeTrace } = require("../pi/process");
+const { launchAgentProcess, SYSTEM_PROMPT, cleanupDesktop, writeTrace } = require("../pi/process");
+const { settings } = require("../config");
 const { getLlmRequestStatus } = require("../llm-proxy");
 const {
   normalizeWorkUnits,
@@ -386,7 +387,7 @@ function launchNextSubagentStep(runId) {
     previousOutputs: run.outputs,
   });
 
-  const proc = launchPiProcess({
+  const proc = launchAgentProcess({ harnessName: settings.AGENT_HARNESS,
     label: `subagent:${unit.id}`,
     sessionId: `${runId}-${unit.id}`,
     extensions: [
@@ -403,7 +404,7 @@ function launchNextSubagentStep(runId) {
     autoCompaction: true,
     onSpawn(child) {
       run.activeProcess = child;
-      run.activeRpc = child.stdin;
+      run.activeRpc = child.stdin && child.stdin.writable ? child.stdin : null;
       workspace.lastActivityTs = Date.now();
     },
     onEvent(line) {
@@ -425,7 +426,7 @@ function launchNextSubagentStep(runId) {
   });
 
   run.activeProcess = proc;
-  run.activeRpc = proc.stdin;
+  run.activeRpc = proc.stdin && proc.stdin.writable ? proc.stdin : null;
 }
 
 // ─── Synthesis step ────────────────────────────────────────────────────────
@@ -478,7 +479,7 @@ function launchSubagentSynthesis(runId) {
     objective: "Assemble child outputs into the final response.",
   });
 
-  const proc = launchPiProcess({
+  const proc = launchAgentProcess({ harnessName: settings.AGENT_HARNESS,
     label: `subagent:${runId}:synthesis`,
     sessionId: `${runId}-synthesis`,
     extensions: [],
@@ -491,7 +492,7 @@ function launchSubagentSynthesis(runId) {
     }),
     onSpawn(child) {
       run.activeProcess = child;
-      run.activeRpc = child.stdin;
+      run.activeRpc = child.stdin && child.stdin.writable ? child.stdin : null;
     },
     onEvent(line) {
       handleSubagentRpcEvent(line, runId, "synthesis");
@@ -503,7 +504,7 @@ function launchSubagentSynthesis(runId) {
   });
 
   run.activeProcess = proc;
-  run.activeRpc = proc.stdin;
+  run.activeRpc = proc.stdin && proc.stdin.writable ? proc.stdin : null;
 }
 
 // ─── Run start ─────────────────────────────────────────────────────────────

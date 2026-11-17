@@ -9,6 +9,8 @@
     "dev": "nodemon --watch . --ext js,json,html --ignore node_modules --exec 'node index.js'"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@sinclair/typebox": "^0.34.52",
     "express": "^5.1.0",
     "http-proxy-middleware": "^3.0.0",
     "node-html-parser": "^7.0.1",

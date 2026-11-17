@@ -1,6 +1,7 @@
 const { workspace } = require("../workspace");
 const { broadcast } = require("../broadcast");
-const { launchPiProcess, writeTrace } = require("../pi/process");
+const { launchAgentProcess, writeTrace } = require("../pi/process");
+const { settings } = require("../config");
 
 // ─── Plan item helpers ─────────────────────────────────────────────────────
 
@@ -210,7 +211,7 @@ function launchPlanningPi(prompt, options = {}) {
 
   broadcast({ type: "agent_log", content: "[planning] Generating plan..." });
 
-  launchPiProcess({
+  launchAgentProcess({ harnessName: settings.AGENT_HARNESS,
     label: "planning",
     sessionId: `planning-${planContext.id}`,
     extensions: ["plan-review.ts"],

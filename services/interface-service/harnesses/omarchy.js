@@ -11,6 +11,8 @@
 module.exports = {
   name: "omarchy",
   persistent: false,
+  steer: false,
+  tools: "launcher",
   needsExtensionFlags: false,
 
   build({ prompt }) {

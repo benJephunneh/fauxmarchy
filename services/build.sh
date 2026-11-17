@@ -19,6 +19,13 @@ npx --yes esbuild interface-service/index.js \
     --format=cjs --minify \
     --external:bufferutil --external:utf-8-validate
 
+echo "Bundling MCP server (desktop tools for non-pi harnesses)..."
+npx --yes esbuild interface-service/mcp/server.ts \
+    --bundle --platform=node --target=node22 \
+    --outfile=dist/mcp-server.cjs \
+    --format=cjs --minify \
+    --alias:typebox=./interface-service/node_modules/@sinclair/typebox
+
 echo "Bundling html-to-markdown..."
 npx --yes esbuild interface-service/utils/html-to-markdown.js \
     --bundle --platform=node --target=node22 \

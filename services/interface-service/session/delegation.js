@@ -1,6 +1,7 @@
 const { workspace } = require("../workspace");
 const { broadcast } = require("../broadcast");
-const { launchPiProcess, writeTrace } = require("../pi/process");
+const { launchAgentProcess, writeTrace } = require("../pi/process");
+const { settings } = require("../config");
 const { normalizeWorkUnits, buildDelegationPrompt } = require("../orchestration/subagents");
 const { normalizePlanItems, stopPlanningPi } = require("./planning");
 const { startSubagentRun } = require("./subagent-run");
@@ -117,7 +118,7 @@ function launchDelegationPi(prompt, options = {}) {
   broadcast({ type: "agent_log", content: "[delegation] Decomposing task..." });
   broadcast({ type: "chat_tool_hint", tool: "subagents", summary: "Assigning subagent tasks..." });
 
-  launchPiProcess({
+  launchAgentProcess({ harnessName: settings.AGENT_HARNESS,
     label: "delegation",
     sessionId: `delegation-${context.id}`,
     extensions: ["delegate-plan.ts"],

@@ -10,6 +10,8 @@ module.exports = {
   name: "pi",
   // Long-lived: one process, prompts written to stdin over RPC.
   persistent: true,
+  steer: true,
+  tools: "extensions",
   needsExtensionFlags: true,
   build() {
     return null; // launchPiProcess owns argv construction

@@ -356,6 +356,25 @@ systemctl enable wayvnc websockify open-computer memory-manager open-computer-he
 # files were in place keeps serving 500s until it is restarted.
 systemctl try-restart wayvnc websockify open-computer memory-manager >/dev/null 2>&1 || true
 
+# ── 5b. Harness wiring ───────────────────────────────────────────────────────
+# pi loads services/extensions/*.ts directly. Every other harness gets the same
+# tool surface through the MCP bridge, which is registered once, here.
+
+if [ -f /opt/open-computer/mcp-server.cjs ]; then
+  log "Registering desktop tools as an MCP server for non-pi harnesses"
+  if command -v hermes >/dev/null 2>&1; then
+    if runuser -u "$USER_NAME" -- bash -c 'hermes mcp list 2>/dev/null | grep -q open-computer'; then
+      log "  hermes: open-computer already registered"
+    elif runuser -u "$USER_NAME" -- bash -c 'hermes mcp add open-computer --command node --args /opt/open-computer/mcp-server.cjs' >/dev/null 2>&1; then
+      log "  hermes: open-computer MCP server registered"
+    else
+      log "  WARNING: could not register the MCP server with hermes"
+    fi
+  else
+    log "  hermes CLI absent; skipped (register later with: hermes mcp add open-computer --command node --args /opt/open-computer/mcp-server.cjs)"
+  fi
+fi
+
 # ── 6. Tidy ──────────────────────────────────────────────────────────────────
 
 log "Cleaning package caches"
