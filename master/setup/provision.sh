@@ -347,6 +347,12 @@ if [ -f /tmp/curl-wrapper.sh ]; then
   install -m 0755 /tmp/curl-wrapper.sh /usr/local/bin/curl
 fi
 
+log "Installing the pi harness"
+# The service drives pi over RPC; without it every prompt dies at spawn.
+npm install -g --silent @earendil-works/pi-coding-agent@1.5.2 >/dev/null 2>&1 \
+  && log "  pi $(pi --version 2>/dev/null | head -1)" \
+  || log "  WARNING: pi install failed; the pi harness will not run"
+
 log "Setting a dark theme"
 run_user omarchy theme set matte-black >/dev/null 2>&1 || true
 

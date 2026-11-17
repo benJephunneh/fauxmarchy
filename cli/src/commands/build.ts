@@ -61,7 +61,7 @@ export function registerBuildCommand(program: Command): void {
       info('=== Baking into base image ===');
 
       sshRun(BASE_SSH_PORT, VM_USER,
-        'sudo mkdir -p /opt/open-computer/interface-service/utils /opt/open-computer/extensions /opt/open-computer/public /opt/open-computer/memory-manager/public && sudo rm -f /opt/open-computer/interface-service /opt/open-computer/html-to-markdown',
+        'sudo mkdir -p /opt/open-computer/interface-service/utils /opt/open-computer/extensions /opt/open-computer/public /opt/open-computer/memory-manager/public && sudo rm -rf /opt/open-computer/interface-service /opt/open-computer/html-to-markdown',
       );
 
       info('  Uploading bundles...');
