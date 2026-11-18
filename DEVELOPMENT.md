@@ -20,7 +20,7 @@ scans out pure black — see "Troubleshooting".
 ## Quick start
 
 ```bash
-git clone https://github.com/benJephunneh/open-computer && cd open-computer
+git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
 ./open-computer build               # fetches the pinned Omarchy image, then bakes
 ./open-computer create myagent      # overlay, key, boot, wait for SSH
 open http://localhost:9800          # the agent's desktop, streamed
