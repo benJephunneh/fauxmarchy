@@ -16,6 +16,7 @@ const { broadcast } = require("./broadcast");
 const { registerLlmProxy } = require("./llm-proxy");
 const { registerApiRoutes } = require("./routes/api");
 const { registerDeliverableRoutes } = require("./routes/deliverables");
+const { registerHarnessRoutes } = require("./routes/harness");
 const { registerEventsWebSocket } = require("./websocket/events");
 const { registerUploadWebSocket } = require("./websocket/upload");
 const { startDeliverablesPoller } = require("./deliverables/poller");
@@ -71,6 +72,12 @@ app.use("/desktop", desktopProxy);
 
 registerApiRoutes(app);
 registerDeliverableRoutes(app, { deliverablesDir: DELIVERABLES_DIR });
+registerHarnessRoutes(app, {
+  // The unit is Restart=always, so exiting is the restart: systemd brings the
+  // service back and it re-reads agent.env, which is where a harness choice is
+  // stored. No sudo, no self-restart command to get wrong.
+  restart: () => process.exit(0),
+});
 app.use(express.static(path.join(SERVICE_ROOT, "public")));
 
 // ─── WebSocket upgrade router ──────────────────────────────────────────────

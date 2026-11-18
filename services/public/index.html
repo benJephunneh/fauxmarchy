@@ -509,6 +509,10 @@
       <input type="checkbox" id="config-parallel-tools" />
       Parallel tool calls
     </label>
+    <label>Harness:</label>
+    <select id="config-harness" style="width: 190px;"></select>
+    <span class="config-status" id="harness-status"></span>
+    <button id="btn-harness-login" style="display: none;">Log in to Codex</button>
     <button id="btn-save-config">Save</button>
     <span class="config-status warn" id="config-status">not configured</span>
   </div>
@@ -1675,6 +1679,129 @@
       const btn = document.getElementById('btn-config');
       panel.classList.toggle('visible');
       btn.classList.toggle('active');
+      if (panel.classList.contains('visible')) loadHarnessStatus();
+    });
+
+    // ─── Harness picker ────────────────────────────────────────────────────
+    // Which agent runs the chat box, and — for Codex — whether it is logged in.
+    // Codex is the harness that authenticates with a ChatGPT subscription instead
+    // of an API key, so "not installed" and "needs login" are different states and
+    // the second one has an action attached.
+    let _harnessPoll = null;
+
+    function renderHarness(data) {
+      const sel = document.getElementById('config-harness');
+      const status = document.getElementById('harness-status');
+      const loginBtn = document.getElementById('btn-harness-login');
+
+      if (sel.options.length === 0) {
+        for (const h of data.harnesses) {
+          const opt = document.createElement('option');
+          opt.value = h.name;
+          sel.appendChild(opt);
+        }
+      }
+      for (const h of data.harnesses) {
+        const opt = sel.querySelector(`option[value="${h.name}"]`);
+        if (!opt) continue;
+        const tag = h.state === 'ready' ? '' : ` — ${h.state}`;
+        const ver = h.version ? ` ${String(h.version).replace(/^codex-cli\s*/, '')}` : '';
+        opt.textContent = `${h.name}${ver}${tag}`;
+        opt.disabled = !h.installed;
+      }
+      sel.value = data.selected;
+
+      const chosen = data.harnesses.find((h) => h.name === data.selected);
+      const codex = data.harnesses.find((h) => h.name === 'codex');
+      if (chosen) {
+        status.textContent = chosen.state === 'ready'
+          ? (chosen.account || 'ready')
+          : chosen.state;
+        status.classList.toggle('warn', chosen.state !== 'ready');
+      }
+      const showLogin = data.selected === 'codex' && codex && codex.installed && codex.state !== 'ready';
+      loginBtn.style.display = showLogin ? '' : 'none';
+    }
+
+    async function loadHarnessStatus() {
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/harness`);
+        renderHarness(await res.json());
+      } catch {
+        document.getElementById('harness-status').textContent = 'unavailable';
+      }
+    }
+
+    document.getElementById('config-harness').addEventListener('change', async (e) => {
+      const name = e.target.value;
+      const status = document.getElementById('harness-status');
+      status.textContent = 'switching…';
+      status.classList.remove('warn');
+      let body = {};
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/harness`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ harness: name }),
+        });
+        body = await res.json();
+      } catch {
+        body = { error: 'service did not answer' };
+      }
+      if (body.error) {
+        status.textContent = body.error;
+        status.classList.add('warn');
+        return;
+      }
+      status.textContent = `restarting on ${name}…`;
+      // The service exits to re-read agent.env; poll until it answers again.
+      clearInterval(_harnessPoll);
+      let tries = 0;
+      _harnessPoll = setInterval(async () => {
+        tries += 1;
+        try {
+          const r = await fetch(`${apiBase()}/api/v1/harness`);
+          if (r.ok) {
+            clearInterval(_harnessPoll);
+            renderHarness(await r.json());
+          }
+        } catch { /* still restarting */ }
+        if (tries > 20) clearInterval(_harnessPoll);
+      }, 1500);
+    });
+
+    document.getElementById('btn-harness-login').addEventListener('click', async () => {
+      const status = document.getElementById('harness-status');
+      status.textContent = 'opening a terminal…';
+      status.classList.remove('warn');
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/harness/codex/login`, { method: 'POST' });
+        const body = await res.json();
+        status.textContent = body.message || body.error || 'opened';
+        if (body.error) status.classList.add('warn');
+      } catch {
+        status.textContent = 'could not reach the service';
+        status.classList.add('warn');
+      }
+      // Login finishes in the desktop; re-check for a while so the button clears
+      // itself once ChatGPT is bound.
+      clearInterval(_harnessPoll);
+      let tries = 0;
+      _harnessPoll = setInterval(async () => {
+        tries += 1;
+        try {
+          const r = await fetch(`${apiBase()}/api/v1/harness`);
+          if (r.ok) {
+            const data = await r.json();
+            const codex = data.harnesses.find((h) => h.name === 'codex');
+            if (codex && codex.state === 'ready') {
+              clearInterval(_harnessPoll);
+              renderHarness(data);
+            }
+          }
+        } catch { /* ignore */ }
+        if (tries > 80) clearInterval(_harnessPoll);
+      }, 4000);
     });
 
     function getModelValue() {
