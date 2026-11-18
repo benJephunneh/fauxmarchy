@@ -135,6 +135,26 @@ theme, remove the `<link>` in `index.html`.
 ./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
 ```
 
+## Why the guest looks like Windows
+
+Omarchy's tiling isn't a setting on Hyprland, it's a *workspace mode*:
+`dwindle`, `scrolling`, or `floating`, switched with `omarchy-hyprland-workspace-layout-default`
+and persisted at `~/.local/state/omarchy/workspace-layouts/default.lua`.
+
+The important detail is what the modes do beyond layout: `floating` also loads and
+enables **hyprbars**, Vaxry's titlebar plugin (`bar_height 30`, buttons
+right-aligned, bar part of the window). So a floating window here has a real
+titlebar with minimize, maximize and close — drawn by the plugin, not by the app.
+`foot` gets one even though foot itself draws no decorations, which is why the
+guest looks like a classic desktop without installing a terminal that draws its
+own header bar.
+
+Tiling is a bad fit for a browser-driven guest for a second reason: a tiled window
+has no titlebar and the only way to move it is a Super drag, which the host
+compositor eats before the guest sees it. Floating sidesteps that entirely.
+
+Provisioning sets `floating` and moves the bar to the bottom, below.
+
 ## Logs
 
 Each session writes a JSON-lines trace to `~/logs/<session>.jsonl` in the guest.
