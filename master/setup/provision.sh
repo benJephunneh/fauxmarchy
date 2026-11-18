@@ -399,6 +399,59 @@ else
   log "  WARNING: $INPUT_LUA missing; key repeat stays at the Hyprland default"
 fi
 
+log "Adding a drag binding that survives a browser view"
+# Omarchy moves windows with SUPER + drag. Viewed through a browser that SUPER
+# never arrives: the host compositor claims it, and SUPER + drag moves the
+# browser window instead. So the guest gets a second, host-neutral binding.
+BINDINGS_LUA="$HOME_DIR/.config/hypr/bindings.lua"
+if [ -f "$BINDINGS_LUA" ]; then
+  if grep -q "SUPER never reaches the guest" "$BINDINGS_LUA"; then
+    log "  already bound"
+  else
+    cat >> "$BINDINGS_LUA" <<'LUA'
+
+-- Drag and resize without SUPER. In a browser view the host compositor claims
+-- SUPER, so it never reaches the guest; ALT is host-neutral and reaches both.
+o.bind("ALT + mouse:272", "Move window", hl.dsp.window.drag(), { mouse = true })
+o.bind("ALT + mouse:273", "Resize window", hl.dsp.window.resize(), { mouse = true })
+LUA
+    chown "$USER_NAME:" "$BINDINGS_LUA"
+    log "  ALT + drag / ALT + right-drag"
+  fi
+else
+  log "  WARNING: $BINDINGS_LUA missing; super-free dragging unavailable"
+fi
+
+log "Pinning Omarchy"
+# The image is the unit of update. An agent that runs omarchy-update drifts away
+# from the version this fork was tested against, and a rolling pacman -Syu can
+# pull compositor or portal changes out from under wayvnc/websockify. Pin the
+# package and refuse the updater; moving forward means rebuilding the image.
+PINNED_OMARCHY="$(pacman -Q omarchy 2>/dev/null | awk '{print $2}' || true)"
+# IgnorePkg is an [options] directive; appending it to the end of pacman.conf
+# lands it in whatever repo section happens to be last and pacman ignores it.
+if grep -qE '^IgnorePkg[[:space:]]*=.*(^|[[:space:]])omarchy([[:space:]]|$)' /etc/pacman.conf; then
+  log "  already pinned in pacman.conf"
+elif grep -qE '^IgnorePkg[[:space:]]*=' /etc/pacman.conf; then
+  sed -i -E 's/^IgnorePkg[[:space:]]*=[[:space:]]*/IgnorePkg = omarchy /' /etc/pacman.conf
+  log "  added omarchy to the existing IgnorePkg list"
+else
+  sed -i '/^\[options\]/a IgnorePkg = omarchy' /etc/pacman.conf
+  log "  IgnorePkg = omarchy under [options]"
+fi
+
+# Shadow the real updater so an agent (or a curious user) gets an explanation
+# rather than a half-finished upgrade. /usr/local/bin wins on PATH.
+cat > /usr/local/bin/omarchy-update <<'PINNED'
+#!/bin/bash
+echo "omarchy-update is disabled in Open Computer."
+echo "This image is pinned to omarchy $(pacman -Q omarchy 2>/dev/null | awk '{print $2}')."
+echo "Rebuild the base image (./open-computer build) to move to a newer Omarchy."
+exit 1
+PINNED
+chmod 0755 /usr/local/bin/omarchy-update
+log "  omarchy-update → pinned stub (image at ${PINNED_OMARCHY:-unknown})"
+
 systemctl daemon-reload
 systemctl enable wayvnc websockify open-computer memory-manager open-computer-health >/dev/null 2>&1 || true
 # Restart anything already running: a websockify that started before noVNC's
