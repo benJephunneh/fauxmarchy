@@ -20,10 +20,15 @@ scans out pure black — see "Troubleshooting".
 ## Quick start
 
 ```bash
-./open-computer base fetch          # Omarchy qcow2 + its kernel, sha256 checked
+git clone https://github.com/benJephunneh/open-computer && cd open-computer
+./open-computer build               # fetches the pinned Omarchy image, then bakes
 ./open-computer create myagent      # overlay, key, boot, wait for SSH
 open http://localhost:9800          # the agent's desktop, streamed
 ```
+
+The clone carries no guest image. `build` downloads the pinned one (4.1 GB,
+sha256 checked) on first run and hands off to `base fetch`, which you can also
+run on its own.
 
 `base fetch` downloads the published preinstalled image and the `unpacked/`
 kernel files, verifying the image against its sha256, and records provenance in

@@ -7,6 +7,7 @@ import {
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
 import { basePidfile, baseMonitorSock } from '../registry.js';
+import { fetchBaseImage } from './base.js';
 import {
   isRunning, startVm, waitForShutdown, qemuImgConvert,
   fileSize, formatBytes, credentialPayload,
@@ -25,6 +26,15 @@ export function registerBuildCommand(program: Command): void {
       const pf = basePidfile();
       if (isRunning(pf)) {
         jsonErr('Base image is already running. Shut it down first (open-computer base down).');
+      }
+
+      // A fresh clone has no guest image. Downloading the pinned one here means
+      // `build` is the whole install path, instead of failing on a missing file
+      // and leaving the user to discover a second command.
+      if (!fs.existsSync(BASE_DISK)) {
+        info('=== Fetching the pinned Omarchy image ===');
+        fetchBaseImage();
+        info('');
       }
 
       // ── 1. Bundle ──────────────────────────────────────────────────────────

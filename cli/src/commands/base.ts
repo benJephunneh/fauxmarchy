@@ -53,6 +53,85 @@ function sha256(file: string): string {
   return hash.digest('hex');
 }
 
+export interface FetchImageOptions {
+  force?: boolean;
+  manifest?: string;
+  latest?: boolean;
+}
+
+/**
+ * Download the guest image and its kernel files.
+ *
+ * Exported because `build` calls it: a fresh clone has no image, and making the
+ * user discover a separate `base fetch` step before the first build is a paper
+ * cut that the install path should not have.
+ */
+export function fetchBaseImage(opts: FetchImageOptions = {}): void {
+  // Pinned by default: the guest image a build produces must be a decision,
+  // not whatever the channel happened to publish that morning.
+  let source: string;
+  if (opts.manifest) source = opts.manifest;
+  else if (opts.latest) source = OMARCHY_MANIFEST_URL;
+  else source = PINNED_IMAGE_MANIFEST;
+
+  const raw = /^https?:/.test(source)
+    ? spawnSync('curl', ['-fsSL', source], { encoding: 'utf8' }).stdout
+    : fs.readFileSync(source, 'utf8');
+  const manifest = JSON.parse(raw || '{}') as OmarchyManifest;
+  if (!manifest.vm?.url || !manifest.vm?.sha256) {
+    jsonErr(`Could not read a VM image from ${source}`);
+  }
+
+  fs.mkdirSync(BASE_DIR, { recursive: true });
+  fs.mkdirSync(UNPACKED_DIR, { recursive: true });
+
+  const haveImage = fs.existsSync(BASE_DISK) && !opts.force;
+  if (haveImage) {
+    info(`Image already present: ${BASE_DISK}`);
+  } else {
+    const part = `${BASE_DISK}.part`;
+    info(`Downloading Omarchy ${manifest.version} (${formatBytes(manifest.vm.size)})...`);
+    const dl = spawnSync('curl', ['-fL', '--retry', '3', '-o', part, manifest.vm.url], { stdio: 'inherit' });
+    if (dl.status !== 0) jsonErr(`Download failed: ${manifest.vm.url}`);
+
+    info('  Verifying sha256...');
+    const actual = sha256(part);
+    if (actual !== manifest.vm.sha256) {
+      fs.rmSync(part, { force: true });
+      jsonErr(`Checksum mismatch\n  expected ${manifest.vm.sha256}\n  actual   ${actual}`);
+    }
+    fs.renameSync(part, BASE_DISK);
+  }
+
+  for (const file of [...KERNEL_FILES, 'SHA256SUMS']) {
+    const dest = path.join(UNPACKED_DIR, file);
+    if (fs.existsSync(dest) && !opts.force) continue;
+    const dl = spawnSync('curl', ['-fsSL', '-o', dest, `${manifest.vm.unpacked}${file}`], { stdio: 'inherit' });
+    if (dl.status !== 0) jsonErr(`Failed to fetch unpacked/${file}`);
+  }
+  if (!kernelFilesPresent(UNPACKED_DIR)) {
+    jsonErr(`Kernel files incomplete in ${UNPACKED_DIR} (need ${KERNEL_FILES.join(', ')})`);
+  }
+
+  const record = {
+    version: manifest.version,
+    channel: manifest.channel,
+    omarchy_version: manifest.omarchy_version,
+    image_url: manifest.vm.url,
+    image_sha256: manifest.vm.sha256,
+    image_bytes: fileSize(BASE_DISK),
+    fetched_at: new Date().toISOString(),
+  };
+  fs.writeFileSync(BASE_MANIFEST, JSON.stringify(record, null, 2) + '\n');
+
+  if (isJsonMode()) {
+    jsonOk({ ...record, image: BASE_DISK, unpacked: UNPACKED_DIR });
+  } else {
+    info(`Ready: ${BASE_DISK} (${formatBytes(record.image_bytes)})`);
+    info(`Kernel: ${UNPACKED_DIR}`);
+  }
+}
+
 export function registerBaseCommand(program: Command): void {
   const base = program.command('base').description('Golden image management');
 
@@ -64,71 +143,7 @@ export function registerBaseCommand(program: Command): void {
     .option('--force', 'Re-download even if the image is present')
     .option('--manifest <path|url>', 'Override the image manifest (pinned file by default)')
     .option('--latest', 'Follow the channel instead of the pinned version')
-    .action(async (opts: { force?: boolean; manifest?: string; latest?: boolean }) => {
-      // Pinned by default: the guest image a build produces must be a decision,
-      // not whatever the channel happened to publish that morning.
-      let source: string;
-      if (opts.manifest) source = opts.manifest;
-      else if (opts.latest) source = OMARCHY_MANIFEST_URL;
-      else source = PINNED_IMAGE_MANIFEST;
-
-      const raw = /^https?:/.test(source)
-        ? spawnSync('curl', ['-fsSL', source], { encoding: 'utf8' }).stdout
-        : fs.readFileSync(source, 'utf8');
-      const manifest = JSON.parse(raw || '{}') as OmarchyManifest;
-      if (!manifest.vm?.url || !manifest.vm?.sha256) {
-        jsonErr(`Could not read a VM image from ${source}`);
-      }
-
-      fs.mkdirSync(BASE_DIR, { recursive: true });
-      fs.mkdirSync(UNPACKED_DIR, { recursive: true });
-
-      const haveImage = fs.existsSync(BASE_DISK) && !opts.force;
-      if (haveImage) {
-        info(`Image already present: ${BASE_DISK}`);
-      } else {
-        const part = `${BASE_DISK}.part`;
-        info(`Downloading Omarchy ${manifest.version} (${formatBytes(manifest.vm.size)})...`);
-        const dl = spawnSync('curl', ['-fL', '--retry', '3', '-o', part, manifest.vm.url], { stdio: 'inherit' });
-        if (dl.status !== 0) jsonErr(`Download failed: ${manifest.vm.url}`);
-
-        info('  Verifying sha256...');
-        const actual = sha256(part);
-        if (actual !== manifest.vm.sha256) {
-          fs.rmSync(part, { force: true });
-          jsonErr(`Checksum mismatch\n  expected ${manifest.vm.sha256}\n  actual   ${actual}`);
-        }
-        fs.renameSync(part, BASE_DISK);
-      }
-
-      for (const file of [...KERNEL_FILES, 'SHA256SUMS']) {
-        const dest = path.join(UNPACKED_DIR, file);
-        if (fs.existsSync(dest) && !opts.force) continue;
-        const dl = spawnSync('curl', ['-fsSL', '-o', dest, `${manifest.vm.unpacked}${file}`], { stdio: 'inherit' });
-        if (dl.status !== 0) jsonErr(`Failed to fetch unpacked/${file}`);
-      }
-      if (!kernelFilesPresent(UNPACKED_DIR)) {
-        jsonErr(`Kernel files incomplete in ${UNPACKED_DIR} (need ${KERNEL_FILES.join(', ')})`);
-      }
-
-      const record = {
-        version: manifest.version,
-        channel: manifest.channel,
-        omarchy_version: manifest.omarchy_version,
-        image_url: manifest.vm.url,
-        image_sha256: manifest.vm.sha256,
-        image_bytes: fileSize(BASE_DISK),
-        fetched_at: new Date().toISOString(),
-      };
-      fs.writeFileSync(BASE_MANIFEST, JSON.stringify(record, null, 2) + '\n');
-
-      if (isJsonMode()) {
-        jsonOk({ ...record, image: BASE_DISK, unpacked: UNPACKED_DIR });
-      } else {
-        info(`Ready: ${BASE_DISK} (${formatBytes(record.image_bytes)})`);
-        info(`Kernel: ${UNPACKED_DIR}`);
-      }
-    });
+    .action((opts: FetchImageOptions) => fetchBaseImage(opts));
 
   base
     .command('up')
