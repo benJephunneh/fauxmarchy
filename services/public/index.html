@@ -513,6 +513,7 @@
     <select id="config-harness" style="width: 190px;"></select>
     <span class="config-status" id="harness-status"></span>
     <button id="btn-harness-login" style="display: none;">Log in to Codex</button>
+    <span id="codex-login-hint" style="font-size: 11px; color: #e0e0e0; font-family: monospace;"></span>
     <button id="btn-save-config">Save</button>
     <span class="config-status warn" id="config-status">not configured</span>
   </div>
@@ -1772,36 +1773,57 @@
 
     document.getElementById('btn-harness-login').addEventListener('click', async () => {
       const status = document.getElementById('harness-status');
-      status.textContent = 'opening a terminal…';
+      const hint = document.getElementById('codex-login-hint');
+      status.textContent = 'starting…';
       status.classList.remove('warn');
+      hint.textContent = '';
       try {
         const res = await fetch(`${apiBase()}/api/v1/harness/codex/login`, { method: 'POST' });
         const body = await res.json();
-        status.textContent = body.message || body.error || 'opened';
-        if (body.error) status.classList.add('warn');
+        if (body.error) {
+          status.textContent = body.error;
+          status.classList.add('warn');
+          return;
+        }
+        if (body.status === 'ready') {
+          status.textContent = body.message || 'already logged in';
+          loadHarnessStatus();
+          return;
+        }
       } catch {
         status.textContent = 'could not reach the service';
         status.classList.add('warn');
+        return;
       }
-      // Login finishes in the desktop; re-check for a while so the button clears
-      // itself once ChatGPT is bound.
+
+      // The device code appears a moment later. Show it, then keep polling until
+      // ChatGPT is bound — the user is finishing in their own browser, and this
+      // page is the only place that knows whether it worked.
+      status.textContent = 'waiting for the code…';
       clearInterval(_harnessPoll);
       let tries = 0;
       _harnessPoll = setInterval(async () => {
         tries += 1;
         try {
-          const r = await fetch(`${apiBase()}/api/v1/harness`);
-          if (r.ok) {
-            const data = await r.json();
-            const codex = data.harnesses.find((h) => h.name === 'codex');
-            if (codex && codex.state === 'ready') {
-              clearInterval(_harnessPoll);
-              renderHarness(data);
-            }
+          const r = await fetch(`${apiBase()}/api/v1/harness/codex/login`);
+          const data = await r.json();
+          if (data.ready) {
+            clearInterval(_harnessPoll);
+            hint.textContent = '';
+            loadHarnessStatus();
+            return;
           }
-        } catch { /* ignore */ }
-        if (tries > 80) clearInterval(_harnessPoll);
-      }, 4000);
+          if (data.code) {
+            status.textContent = 'waiting for confirmation';
+            hint.textContent = `Enter ${data.code} at ${data.url || 'https://auth.openai.com/codex/device'}`;
+          }
+        } catch { /* service restarting */ }
+        if (tries > 150) {
+          clearInterval(_harnessPoll);
+          status.textContent = 'login timed out — try again';
+          status.classList.add('warn');
+        }
+      }, 2000);
     });
 
     function getModelValue() {

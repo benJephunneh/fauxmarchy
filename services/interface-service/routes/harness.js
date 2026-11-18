@@ -83,22 +83,56 @@ function writeHarness(name) {
 }
 
 /**
- * Put `codex login` on the desktop.
+ * Start Codex's device-code login, headless, and report the code it prints.
  *
- * Codex authenticates through a browser redirect to 127.0.0.1 inside the guest,
- * so completing it in the host browser is not possible without forwarding a port.
- * Opening it in a terminal on the desktop keeps the flow where the user already
- * is — they are watching that desktop — and leaves the printed URL visible.
+ * The default `codex login` redirects to 127.0.0.1:1455 *inside the guest*, so the
+ * host's browser can never finish it without a forwarded port. `--device-auth`
+ * prints a short code instead: the user types it at auth.openai.com in whatever
+ * browser they already have open, and nothing has to be reachable from outside.
+ *
+ * The process is detached and its output goes to a file, so the panel can read the
+ * code out of it and show it — no terminal window to chase, and no timeout if the
+ * user takes a minute to finish.
  */
-function openCodexLogin() {
-  const args = ["-e", "codex", "login"];
-  const proc = spawn("foot", args, {
+const LOGIN_LOG = "/tmp/codex-device-login.log";
+
+function startCodexDeviceLogin() {
+  try {
+    fs.writeFileSync(LOGIN_LOG, "");
+  } catch {
+    /* a stale file is fine; we truncate below anyway */
+  }
+  const fd = fs.openSync(LOGIN_LOG, "a");
+  const proc = spawn("/usr/local/bin/codex", ["login", "--device-auth"], {
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", fd, fd],
     env: { ...process.env, HOME: process.env.HOME || os.homedir() },
   });
   proc.unref();
-  return true;
+  return proc.pid;
+}
+
+function codexLoginState() {
+  let text = "";
+  try {
+    text = fs.readFileSync(LOGIN_LOG, "utf8");
+  } catch {
+    text = "";
+  }
+  // Codex colourises this output; ANSI codes sit between the escapes and the text
+  // and would otherwise end up inside the URL handed to the user.
+  const plain = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  // Device codes look like PYYK-OFPIN; the URL is printed just above it.
+  const code = (plain.match(/\b([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\b/) || [])[1] || null;
+  const url = (plain.match(/https:\/\/auth\.openai\.com\/\S+/) || [])[0] || null;
+  const info = describe("codex");
+  return {
+    state: info.state,
+    ready: info.state === "ready",
+    url,
+    code,
+    log: text.slice(-1200),
+  };
 }
 
 function registerHarnessRoutes(app, { restart }) {
@@ -134,15 +168,19 @@ function registerHarnessRoutes(app, { restart }) {
   app.post("/api/v1/harness/codex/login", (_req, res) => {
     const info = describe("codex");
     if (!info.installed) return res.status(400).json({ error: "codex is not installed in this agent" });
+    if (info.state === "ready") return res.json({ status: "ready", state: "ready", message: "Codex is already logged in." });
     try {
-      openCodexLogin();
+      startCodexDeviceLogin();
     } catch (err) {
-      return res.status(500).json({ error: `could not open a terminal: ${err.message}` });
+      return res.status(500).json({ error: `could not start codex login: ${err.message}` });
     }
-    res.json({
-      status: "opened",
-      message: "A terminal is running `codex login` on the desktop. Finish the browser step, then press Refresh.",
-    });
+    res.json({ status: "started", message: "Waiting for the device code…" });
+  });
+
+  // Poll target for the panel: the code appears a second or two after the process
+  // starts, and the state flips to ready once the user finishes in the browser.
+  app.get("/api/v1/harness/codex/login", (_req, res) => {
+    res.json(codexLoginState());
   });
 }
 
