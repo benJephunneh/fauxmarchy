@@ -19,7 +19,7 @@ function createAgentKey(dir: string): void {
 }
 
 /** Harnesses the guest service knows about (services/interface-service/harnesses). */
-const HARNESS_NAMES = ['pi', 'hermes', 'omarchy'];
+const HARNESS_NAMES = ['pi', 'hermes', 'codex', 'omarchy'];
 
 /**
  * The guest's service reads this file on boot, so the harness choice travels

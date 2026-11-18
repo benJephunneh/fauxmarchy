@@ -14,9 +14,10 @@
 const { settings } = require("../config");
 const pi = require("./pi");
 const hermes = require("./hermes");
+const codex = require("./codex");
 const omarchyAgent = require("./omarchy");
 
-const HARNESSES = { pi, hermes, "omarchy": omarchyAgent };
+const HARNESSES = { pi, hermes, codex, "omarchy": omarchyAgent };
 
 function selected() {
   return process.env.AGENT_HARNESS || settings.AGENT_HARNESS || "pi";

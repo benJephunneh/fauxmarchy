@@ -379,6 +379,27 @@ fi
 log "Setting a dark theme"
 run_user omarchy theme set matte-black >/dev/null 2>&1 || true
 
+# Codex comes through mise, and mise's shims directory is nowhere on the service's
+# PATH (systemd gives it /usr/local/bin and /usr/bin). Without this the codex
+# harness spawns ENOENT while `codex` works fine in a login shell — the same shape
+# of failure as the pi self-link. Expose it where the service looks, and only if
+# the harness is actually present: no harness is installed just to fill a slot.
+CODEX_SHIM="$HOME_DIR/.local/share/mise/shims/codex"
+if [ -x "$CODEX_SHIM" ]; then
+  CODEX_TARGET="$(readlink -f "$CODEX_SHIM" 2>/dev/null || true)"
+  case "$CODEX_TARGET" in
+    ''|/usr/local/bin/*) CODEX_TARGET="" ;;
+  esac
+  if [ -n "$CODEX_TARGET" ]; then
+    ln -sfn "$CODEX_SHIM" /usr/local/bin/codex
+    log "  codex $(/usr/local/bin/codex --version 2>/dev/null | head -1) → /usr/local/bin/codex"
+  else
+    log "  WARNING: codex shim does not resolve to a real binary; not linked"
+  fi
+else
+  log "  codex not installed; the codex harness will not run"
+fi
+
 log "Matching the host's key repeat"
 # Hyprland owns key repeat in this image (repeat_rate per second, repeat_delay
 # in ms). Omarchy's own default is 40/250 — noticeably twitchier than the 30/400

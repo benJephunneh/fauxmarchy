@@ -6,6 +6,7 @@ const {
   PROMPT_PREFLIGHT_TOOL_NAME,
 } = require("../config");
 const { resolveBaseUrlForGuest } = require("../utils/env");
+const harnesses = require("../harnesses");
 const {
   shouldAutoDelegateFromPrompt,
   shouldDelegateFromPrompt,
@@ -50,6 +51,14 @@ function parsePreflightToolArgs(message) {
 // dispatching.  Falls back to "simple" on any error or timeout.
 
 async function runPromptPreflight(prompt) {
+  // Delegation is pi's: the orchestrator asks the primary model to call
+  // `propose_delegation`, an extension pi loads and nothing else does. Point the
+  // chat box at Codex or Hermes and that call cannot happen — the turn ends with
+  // "I couldn't call propose_delegation" and the request sits pending forever.
+  // So a harness without the delegation tool runs the prompt itself.
+  if (!harnesses.get(harnesses.selected()).persistent) {
+    return simplePreflightDecision(`harness ${harnesses.selected()} runs prompts directly`);
+  }
   if (process.env.SKIP_PLANNING === "1" || process.env.SKIP_PLANNING === "true") {
     return simplePreflightDecision("SKIP_PLANNING enabled");
   }
