@@ -279,6 +279,42 @@ correct and does nothing.
 | `Permission denied (publickey)` right after create | first boot restarts sshd; the CLI now waits for a real session |
 | `virgl is not yet migratable` on `savevm` | expected: snapshot-to-disk is impossible with a GPU-backed desktop |
 
+## Codex, on a ChatGPT login (no API billing)
+
+The chat box normally needs an API key, because pi and Hermes both authenticate
+with one. Codex does not: `codex login` binds it to a ChatGPT subscription, so
+per-token billing never enters the picture. The guest is set up for it.
+
+```bash
+./open-computer harness myagent codex     # or create with --harness codex
+```
+
+Then, in the guest's own terminal (the desktop you see in the viewer):
+
+```bash
+codex login        # prints a URL; the account is the entitlement, not an API key
+```
+
+What happens after that: the chat box runs Codex as the primary agent, and Codex
+reaches the desktop through the same MCP server the other harnesses use — its
+tools are declared in `~/.codex/config.toml` at launch, since provisioning runs
+before either the bundle or the harness exists.
+
+Three details that are load-bearing, each found by watching it fail:
+
+- `-m` is not passed. The sandbox's model setting is an API-provider name, and
+  Codex refuses those on a ChatGPT account.
+- `OPENAI_API_KEY`/`OPENAI_BASE_URL` are stripped from Codex's environment. The
+  service exports them for pi, and Codex honours them — silently swapping the
+  subscription for the configured endpoint, which answers "Got it." and runs no
+  tools.
+- Preflight skips delegation for any harness that is not pi. Delegation asks the
+  primary model to call `propose_delegation`, a pi extension; without it a turn
+  ends with "I couldn't call propose_delegation" and the request sits pending.
+
+Verified in a guest: `uname -r` executed through the chat box, and `app_windows`
+returned the live window list (`foot — omarchy@omarchy-test:~ at 206,104 820x544`).
+
 ## Harnesses (Omarchy's native wiring)
 
 Omarchy already wires two dozen agent CLIs, so the guest should use that wiring
