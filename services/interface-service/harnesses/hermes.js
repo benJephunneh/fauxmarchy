@@ -14,11 +14,50 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 
 // Omarchy keeps one instruction file for every harness and links it into each
 // harness's own global file, so writing here is how a persona reaches Hermes.
 function instructionsPath() {
   return path.join(process.env.HOME || os.homedir(), ".agents", "AGENTS.md");
+}
+
+const MCP_BUNDLE = "/opt/open-computer/mcp-server.cjs";
+
+/**
+ * Register the desktop tool server with Hermes, at the moment Hermes is about to
+ * run.
+ *
+ * Doing it during image provisioning could never work: the bundle is uploaded
+ * after provisioning, and Hermes is installed per-user afterwards, so both
+ * preconditions were false on every fresh image — the guest silently had no
+ * desktop tools. Registering here keys off the harness that is actually in use,
+ * which is also why no other harness is installed just to please the check.
+ *
+ * Idempotent and cheap: one `hermes mcp list` per launch.
+ */
+function ensureTools() {
+  if (!fs.existsSync(MCP_BUNDLE)) {
+    console.error(`[hermes] ${MCP_BUNDLE} missing; desktop tools will not be available`);
+    return;
+  }
+  const listed = spawnSync("hermes", ["mcp", "list"], { encoding: "utf8" });
+  if (listed.error) {
+    console.error(`[hermes] could not run hermes: ${listed.error.message}`);
+    return;
+  }
+  const out = `${listed.stdout || ""}${listed.stderr || ""}`;
+  if (/open-computer/.test(out)) return;
+
+  const added = spawnSync(
+    "hermes",
+    ["mcp", "add", "open-computer", "--command", "node", "--args", MCP_BUNDLE],
+    { encoding: "utf8" },
+  );
+  const addOut = `${added.stdout || ""}${added.stderr || ""}`;
+  if (added.status !== 0 && !/exist/i.test(addOut)) {
+    console.error(`[hermes] could not register desktop tools: ${addOut.trim()}`);
+  }
 }
 
 function writeInstructions(systemPrompt) {
@@ -40,6 +79,7 @@ module.exports = {
   steer: false,
   tools: "mcp",
   needsExtensionFlags: false,
+  ensureTools,
 
   build({ prompt, model, resumeId }) {
     const args = ["chat", "--format", "stream-json", "--yolo"];

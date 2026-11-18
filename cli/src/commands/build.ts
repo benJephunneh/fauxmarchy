@@ -240,6 +240,35 @@ WantedBy=multi-user.target`;
       const missing = check.output.split('\n').filter((l) => l.startsWith('MISSING '));
       if (missing.length) jsonErr(`Bake incomplete:\n  ${missing.join('\n  ')}`);
 
+      // ── 3c. Prove it serves, not just that the files landed ────────────────
+      // A file on disk says nothing: a bundle can be present and still crash on
+      // start, a unit can be installed and still fail, an MCP server can exist
+      // and still be unregistered. Start the real service in the guest, wait for
+      // a real HTTP answer, then stop it and confirm the port is gone — so a
+      // successful build means a created agent is likely to work, not merely
+      // well-populated.
+      info('  Starting the service and waiting for a response...');
+      const smoke = sshRun(BASE_SSH_PORT, VM_USER, [
+        'sudo systemctl start open-computer',
+        'for i in $(seq 1 90); do',
+        '  if curl -fsS -m 2 http://127.0.0.1:8080/api/v1/ping >/dev/null 2>&1; then echo PING_OK; break; fi',
+        '  sleep 1',
+        'done',
+        'curl -fsS -m 2 http://127.0.0.1:8080/api/v1/ping >/dev/null 2>&1 || echo NO_RESPONSE',
+        'sudo systemctl stop open-computer',
+        'sleep 2',
+        "systemctl is-active --quiet open-computer && echo STILL_RUNNING || echo STOPPED_OK",
+        'journalctl -u open-computer -n 200 --no-pager 2>/dev/null | grep -ciE "error|exception|ELOOP" || true',
+      ].join('\n'), { silent: true });
+      if (!smoke.ok) jsonErr('Could not run the in-guest smoke test');
+      if (/NO_RESPONSE/.test(smoke.output)) {
+        jsonErr('The interface service did not answer on :8080 — the image would boot to a dead desktop.');
+      }
+      if (/STILL_RUNNING/.test(smoke.output)) {
+        jsonErr('The interface service did not stop cleanly.');
+      }
+      if (!/PING_OK/.test(smoke.output)) jsonErr('The interface service never answered /api/v1/ping.');
+
       // ── 4. Shut down ───────────────────────────────────────────────────────
       info('');
       info('=== Shutting down base image ===');

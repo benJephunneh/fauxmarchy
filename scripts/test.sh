@@ -1,0 +1,26 @@
+#!/bin/bash
+# Everything that can be checked without booting a guest.
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+fail=0
+
+run() {
+  local name="$1"; shift
+  printf '\n=== %s ===\n' "$name"
+  if "$@"; then :; else
+    printf 'FAILED: %s\n' "$name"
+    fail=1
+  fi
+}
+
+run "CLI unit tests" bash -c 'set -o pipefail; cd cli && npm test 2>&1 | tail -6'
+run "service tests" bash -c 'set -o pipefail; cd services && node --test test/*.test.js 2>&1 | tail -6'
+run "provision.sh syntax" bash -n master/setup/provision.sh
+run "guest script syntax" bash -c 'for f in master/setup/guest/*; do bash -n "$f" || exit 1; done'
+run "pi symlink regression" bash master/setup/tests/pi-symlink.sh
+
+printf '\n'
+if (( fail )); then echo "Some checks failed."; exit 1; fi
+echo "All checks passed."

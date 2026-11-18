@@ -334,6 +334,10 @@ function launchOneShot(harness, {
     throw new Error(`harness ${harness.name} has no build()`);
   }
   if (harness.writeInstructions) harness.writeInstructions(systemPrompt);
+  // Harnesses that reach the desktop through MCP need the server registered with
+  // *them*, in the guest, as the user who will run the harness. That is only
+  // knowable here, at launch — see harnesses/hermes.js.
+  if (typeof harness.ensureTools === "function") harness.ensureTools();
 
   const resumeId = resumeIds.get(sessionId) || null;
   const { cmd, args, env } = harness.build({

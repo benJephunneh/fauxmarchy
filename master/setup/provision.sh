@@ -498,22 +498,14 @@ systemctl try-restart wayvnc websockify open-computer memory-manager >/dev/null 
 
 # ── 5b. Harness wiring ───────────────────────────────────────────────────────
 # pi loads services/extensions/*.ts directly. Every other harness gets the same
-# tool surface through the MCP bridge, which is registered once, here.
-
-if [ -f /opt/open-computer/mcp-server.cjs ]; then
-  log "Registering desktop tools as an MCP server for non-pi harnesses"
-  if command -v hermes >/dev/null 2>&1; then
-    if runuser -u "$USER_NAME" -- bash -c 'hermes mcp list 2>/dev/null | grep -q open-computer'; then
-      log "  hermes: open-computer already registered"
-    elif runuser -u "$USER_NAME" -- bash -c 'hermes mcp add open-computer --command node --args /opt/open-computer/mcp-server.cjs' >/dev/null 2>&1; then
-      log "  hermes: open-computer MCP server registered"
-    else
-      log "  WARNING: could not register the MCP server with hermes"
-    fi
-  else
-    log "  hermes CLI absent; skipped (register later with: hermes mcp add open-computer --command node --args /opt/open-computer/mcp-server.cjs)"
-  fi
-fi
+# tool surface through the MCP bridge — registered at launch by the harness
+# adapter (services/interface-service/harnesses/hermes.js), not here.
+#
+# This used to register the MCP server during provisioning, which could never
+# work: the bundle is uploaded after provisioning runs, and the harness is
+# installed per-user afterwards, so both preconditions were false on every fresh
+# image and the guest silently had no desktop tools. Registration now happens
+# when a harness that needs it is actually launched.
 
 # ── 6. Tidy ──────────────────────────────────────────────────────────────────
 
