@@ -60,6 +60,29 @@ export interface FetchImageOptions {
 }
 
 /**
+ * Pull the expected hashes for the kernel files out of an unpacked/SHA256SUMS.
+ *
+ * The format is `sha256  name` per line, with `*` allowed before the filename.
+ * Only the names we are about to boot are returned; anything the file mentions
+ * that we do not use is ignored, and a kernel file with no entry is reported so
+ * the caller can refuse rather than boot something unverified.
+ */
+export function sumsFor(sumsText: string, files: readonly string[]): { found: Record<string, string>; missing: string[] } {
+  const table: Record<string, string> = {};
+  for (const line of sumsText.split('\n')) {
+    const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+    if (m) table[path.basename(m[2])] = m[1].toLowerCase();
+  }
+  const found: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const f of files) {
+    if (table[f]) found[f] = table[f];
+    else missing.push(f);
+  }
+  return { found, missing };
+}
+
+/**
  * Download the guest image and its kernel files.
  *
  * Exported because `build` calls it: a fresh clone has no image, and making the
@@ -111,6 +134,26 @@ export function fetchBaseImage(opts: FetchImageOptions = {}): void {
   }
   if (!kernelFilesPresent(UNPACKED_DIR)) {
     jsonErr(`Kernel files incomplete in ${UNPACKED_DIR} (need ${KERNEL_FILES.join(', ')})`);
+  }
+
+  // Verify what will actually be booted, every time — including files left over
+  // from an earlier run. The qcow2 is checked against the pin; the kernel was
+  // not, so a stale or mismatched vmlinuz beside a current disk would boot a
+  // release nobody chose. A mismatch is re-fetched once, then refused.
+  const sumsPath = path.join(UNPACKED_DIR, 'SHA256SUMS');
+  const { found, missing } = sumsFor(fs.readFileSync(sumsPath, 'utf8'), KERNEL_FILES);
+  if (missing.length) jsonErr(`SHA256SUMS has no entry for: ${missing.join(', ')}`);
+  for (const file of KERNEL_FILES) {
+    const dest = path.join(UNPACKED_DIR, file);
+    const want = found[file];
+    if (sha256(dest) === want) continue;
+    info(`  ${file} does not match SHA256SUMS; re-downloading`);
+    const dl = spawnSync('curl', ['-fsSL', '-o', dest, `${manifest.vm.unpacked}${file}`], { stdio: 'inherit' });
+    if (dl.status !== 0) jsonErr(`Failed to re-fetch unpacked/${file}`);
+    const actual = sha256(dest);
+    if (actual !== want) {
+      jsonErr(`Checksum mismatch for ${file}\n  expected ${want}\n  actual   ${actual}`);
+    }
   }
 
   const record = {

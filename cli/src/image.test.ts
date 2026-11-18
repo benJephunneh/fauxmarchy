@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
-import { PINNED_IMAGE_MANIFEST } from './config.js';
+import { PINNED_IMAGE_MANIFEST, KERNEL_FILES } from './config.js';
+import { sumsFor } from './commands/base.js';
 
 // The pinned guest image is part of the build contract: a fresh install must
 // fetch the same Omarchy the fork was developed against, not whatever
@@ -38,4 +39,33 @@ test('the unpacked kernel path sits beside the image it belongs to', () => {
   const pin = readPin();
   const imageDir = pin.vm.url.replace(/\/[^/]+$/, '/');
   assert.equal(pin.vm.unpacked, `${imageDir}unpacked/`);
+});
+
+// SHA256SUMS is what stops a stale vmlinuz from being booted beside a current
+// disk. These cover the parser rather than the download.
+const H = (c: string) => c.repeat(64);
+
+test('SHA256SUMS entries are matched by file name', () => {
+  const text = [
+    `${H('a')}  vmlinuz`,
+    `${H('b')} *initrd`,
+    `${H('c')}  unpacked/cmdline`,
+    'not a checksum line',
+  ].join('\n');
+  const { found, missing } = sumsFor(text, KERNEL_FILES);
+  assert.deepEqual(missing, []);
+  assert.equal(found.vmlinuz, H('a'), 'plain two-space form');
+  assert.equal(found.initrd, H('b'), 'binary-mode asterisk form');
+  assert.equal(found.cmdline, H('c'), 'path-prefixed name');
+});
+
+test('a kernel file with no checksum is reported, not assumed good', () => {
+  const { found, missing } = sumsFor(`${H('a')}  vmlinuz`, KERNEL_FILES);
+  assert.deepEqual(missing.sort(), ['cmdline', 'initrd']);
+  assert.equal(found.vmlinuz, H('a'));
+});
+
+test('uppercase digests and trailing whitespace are normalised', () => {
+  const { found } = sumsFor(`${H('d').toUpperCase()}  vmlinuz   \r\n`, ['vmlinuz']);
+  assert.equal(found.vmlinuz, H('d'));
 });
