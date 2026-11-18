@@ -7,7 +7,7 @@ import {
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
 import { basePidfile, baseMonitorSock } from '../registry.js';
-import { fetchBaseImage, provisionBaseImage } from './base.js';
+import { fetchBaseImage, provisionBaseImage, ensureBaseKey } from './base.js';
 import {
   isRunning, startVm, waitForShutdown, qemuImgConvert,
   fileSize, formatBytes, credentialPayload,
@@ -52,6 +52,9 @@ export function registerBuildCommand(program: Command): void {
       info('=== Starting base image ===');
       const sock = baseMonitorSock();
       const baseKey = path.join(BASE_DIR, 'id_ed25519');
+      // A fresh clone has no keypair: it is gitignored on purpose (never commit
+      // a private key), so it must be generated before the .pub is read.
+      ensureBaseKey();
       setSshKey(baseKey);
       startVm({
         disk: BASE_DISK,

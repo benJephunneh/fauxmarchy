@@ -27,7 +27,7 @@ interface OmarchyManifest {
   vm: { url: string; sha256: string; size: number; unpacked: string };
 }
 
-function ensureBaseKey(): void {
+export function ensureBaseKey(): void {
   fs.mkdirSync(BASE_DIR, { recursive: true });
   if (!fs.existsSync(BASE_KEY)) {
     const r = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'base', '-f', BASE_KEY]);
