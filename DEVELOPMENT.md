@@ -21,10 +21,19 @@ scans out pure black — see "Troubleshooting".
 
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
+bash scripts/bootstrap.sh           # host checks, CLI dependencies, build the CLI
 ./open-computer build               # fetches the pinned Omarchy image, then bakes
 ./open-computer create myagent      # overlay, key, boot, wait for SSH
 open http://localhost:9800          # the agent's desktop, streamed
 ```
+
+`bootstrap.sh` exists because `./open-computer` is a symlink into `cli/dist`, which
+is build output: in a fresh clone that symlink dangles until the CLI is built.
+
+If it runs, the result is meant to be **this** desktop, not stock Omarchy: floating
+windows with a bottom bar, the workstation's key repeat, the version pin, the
+update guard, the viewer's keyboard handling and Super translation, and the
+harness wiring. All of that is provisioning, and `build` runs it — see below.
 
 The clone carries no guest image. `build` downloads the pinned one (4.1 GB,
 sha256 checked) on first run and hands off to `base fetch`, which you can also

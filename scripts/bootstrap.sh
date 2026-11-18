@@ -1,0 +1,48 @@
+#!/bin/bash
+# One-time setup for a fresh clone: build the CLI that everything else calls.
+#
+# `./open-computer` is a tracked symlink into cli/dist, and cli/dist is build
+# output, so in a new clone the command is a dangling link. This builds it and
+# checks the host has what a guest needs. Safe to re-run.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+say() { printf '%s\n' "$*"; }
+
+say "=== Checking host prerequisites ==="
+missing=()
+for bin in qemu-system-x86_64 qemu-img curl ssh scp; do
+  command -v "$bin" >/dev/null 2>&1 || missing+=("$bin")
+done
+if (( ${#missing[@]} )); then
+  say "Missing: ${missing[*]}"
+  say "On Arch:  sudo pacman -S qemu-desktop libisoburn curl openssh"
+  say "On Debian: sudo apt install qemu-system-x86 qemu-utils curl openssh-client"
+  exit 1
+fi
+if [[ ! -e /dev/dri/renderD128 ]]; then
+  say "WARNING: no /dev/dri/renderD128. Guests need virgl; without a render node"
+  say "         the desktop boots to a black screen. Refusing to build."
+  exit 1
+fi
+say "  qemu, curl, ssh, render node: ok"
+
+say ""
+say "=== Installing CLI dependencies ==="
+if [[ -f cli/package-lock.json ]]; then
+  (cd cli && npm ci --silent)
+else
+  (cd cli && npm install --silent)
+fi
+
+say ""
+say "=== Building the CLI ==="
+(cd cli && npm run build --silent)
+
+say ""
+say "Ready. Next:"
+say "  ./open-computer build      # fetch the pinned Omarchy image, provision, bake"
+say "  ./open-computer create myagent"
+say "  open http://localhost:9800"
