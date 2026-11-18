@@ -1,5 +1,8 @@
-master/base_image/*.qcow2
-master/base_image/id_ed25519*
+# Everything the image directory holds is generated on first run: the downloaded
+# disk, the keypair, and the provenance record that describes them. Tracking
+# base.json meant a fresh install dirtied the work tree before it had built
+# anything, which blocks a later `git pull`.
+master/base_image/
 master/unpacked/
 agents/
 node_modules/
