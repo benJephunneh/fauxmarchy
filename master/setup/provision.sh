@@ -399,29 +399,6 @@ else
   log "  WARNING: $INPUT_LUA missing; key repeat stays at the Hyprland default"
 fi
 
-log "Adding a drag binding that survives a browser view"
-# Omarchy moves windows with SUPER + drag. Viewed through a browser that SUPER
-# never arrives: the host compositor claims it, and SUPER + drag moves the
-# browser window instead. So the guest gets a second, host-neutral binding.
-BINDINGS_LUA="$HOME_DIR/.config/hypr/bindings.lua"
-if [ -f "$BINDINGS_LUA" ]; then
-  if grep -q "SUPER never reaches the guest" "$BINDINGS_LUA"; then
-    log "  already bound"
-  else
-    cat >> "$BINDINGS_LUA" <<'LUA'
-
--- Drag and resize without SUPER. In a browser view the host compositor claims
--- SUPER, so it never reaches the guest; ALT is host-neutral and reaches both.
-o.bind("ALT + mouse:272", "Move window", hl.dsp.window.drag(), { mouse = true })
-o.bind("ALT + mouse:273", "Resize window", hl.dsp.window.resize(), { mouse = true })
-LUA
-    chown "$USER_NAME:" "$BINDINGS_LUA"
-    log "  ALT + drag / ALT + right-drag"
-  fi
-else
-  log "  WARNING: $BINDINGS_LUA missing; super-free dragging unavailable"
-fi
-
 log "Pinning Omarchy"
 # The image is the unit of update. An agent that runs omarchy-update drifts away
 # from the version this fork was tested against, and a rolling pacman -Syu can

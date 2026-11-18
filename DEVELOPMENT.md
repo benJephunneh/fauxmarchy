@@ -164,7 +164,6 @@ Hyprland refuses with "keyword can't work with non-legacy parsers". Edit the fil
 and let the config reload, or use `hyprctl eval`.
 
 ## Keyboard ownership in the viewer
-
 The desktop is an iframe running noVNC, so keystrokes pass through the user's
 own browser on the way to the guest. By default that browser keeps Backspace and
 Alt+Arrow as "navigate back", which means a user deleting a character in the
@@ -192,6 +191,33 @@ first click into the desktop shows a one-time note (remembered in localStorage)
 naming the exclusion pattern `*://localhost:9800/*` and the `i` insert-mode key.
 Exclusions only take effect after the tab is reloaded.
 
+## Super, in a browser
+
+Omarchy is a Super-driven desktop — Super+Return for a terminal, Super+drag to
+move a window, Super+Space for the menu. None of that works when the desktop is
+viewed in a browser: the host compositor claims Super before the page sees it, and
+Super+drag moves the *browser* window. Keyboard Lock does not fix it either; that
+captures keys the browser would handle, not keys the compositor eats first.
+
+So the viewer translates **right Alt into Super**, in `vnc_lite.html`, before
+noVNC forwards anything:
+
+- the `AltRight` keydown/keyup is swallowed and re-dispatched as a synthetic
+  `Meta` event on the screen element, where noVNC's own handler picks it up;
+- because noVNC tracks that press, the pointer modifier mask carries Mod4 as well,
+  so Super+drag works and not just Super chords;
+- dispatching on `document` is not enough — noVNC listens on the screen element,
+  and an event dispatched on document never reaches it.
+
+Right Alt is the choice because it is unused on a US layout and sits where the
+Windows key does on most keyboards. Physical right-Alt is therefore no longer
+AltGr in the guest; this lives in the viewer, not the image, so the golden image
+keeps ordinary Omarchy key handling.
+
+Do not solve this with the guest's XKB options. The noVNC path arrives through a
+virtual keyboard that carries its own keymap, so `kb_options` remaps only the
+physical USB keyboard and never touches browser keystrokes — the fix looks
+correct and does nothing.
 
 ## Troubleshooting
 

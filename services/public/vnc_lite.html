@@ -50,9 +50,46 @@
     // be unconditional.
     const CAPTURED = new Set(['Backspace', 'Alt+ArrowLeft', 'Alt+ArrowRight']);
 
+    // ── Right Alt stands in for Super ───────────────────────────────────────
+    // Omarchy is a Super-driven desktop, but when it is viewed in a browser the
+    // host compositor claims Super before the page ever sees it, so Super+Return,
+    // Super+drag and every other Super chord are unreachable. Right Alt arrives
+    // intact, so it is translated into a Super key event before noVNC forwards
+    // anything: the guest receives a genuine Super press, shortcuts fire, and the
+    // pointer modifier mask is correct because noVNC's own key tracking sees it.
+    function superEvent(e) {
+      const ev = new KeyboardEvent(e.type, {
+        key: 'Meta', code: 'MetaLeft', keyCode: 91, which: 91,
+        location: 1, bubbles: true, cancelable: true,
+      });
+      ev.__ocSuper = true;
+      return ev;
+    }
+
+    // noVNC listens on the screen element, not on document, so the synthetic
+    // event has to be dispatched there to be seen (it bubbles back up to us,
+    // where __ocSuper stops it from being translated twice).
+    const keyTarget = () => document.getElementById('screen') || document.body;
+
     document.addEventListener('keydown', (e) => {
+      if (e.__ocSuper) return;
+      if (e.code === 'AltRight') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        keyTarget().dispatchEvent(superEvent(e));
+        return;
+      }
       const combo = e.altKey ? `Alt+${e.key}` : e.key;
       if (CAPTURED.has(combo)) e.preventDefault();
+    }, true);
+
+    document.addEventListener('keyup', (e) => {
+      if (e.__ocSuper) return;
+      if (e.code === 'AltRight') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        keyTarget().dispatchEvent(superEvent(e));
+      }
     }, true);
 
     // Chrome and Edge can go further and hand every key to the page: without
