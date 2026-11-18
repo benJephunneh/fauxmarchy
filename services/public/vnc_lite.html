@@ -61,7 +61,14 @@
     // afterwards (the browser drops it on Escape).
     const screenEl = document.getElementById('screen');
     let locked = false;
+    let focusedOnce = false;
     async function grabKeyboard() {
+      // The parent UI shows a one-time note about extensions (Vimium etc.)
+      // stealing keys; it cannot see pointer events inside this frame.
+      if (!focusedOnce) {
+        focusedOnce = true;
+        try { window.parent.postMessage({ type: 'open-computer:desktop-focus' }, '*'); } catch {}
+      }
       if (locked || !navigator.keyboard?.lock) return;
       try {
         await navigator.keyboard.lock();

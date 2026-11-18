@@ -171,6 +171,13 @@ guest gets thrown out of the session — the first thing anyone hits.
 Note the deliberate split: the prompt bar and sidebar are ordinary browser UI and
 should swallow their own shortcuts. Only the desktop surface grabs the keyboard.
 
+Extensions are a separate matter: Vimium-style tools register their listeners at
+document start, before any page script, so a page cannot block them without
+breaking its own input. The UI therefore tells the user instead of fighting: the
+first click into the desktop shows a one-time note (remembered in localStorage)
+naming the exclusion pattern `*://localhost:9800/*` and the `i` insert-mode key.
+Exclusions only take effect after the tab is reloaded.
+
 
 ## Troubleshooting
 

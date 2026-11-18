@@ -517,6 +517,12 @@
     <!-- VM Desktop (left) -->
     <div id="desktop-container">
       <iframe id="desktop-iframe" src="about:blank"></iframe>
+      <div id="kbd-hint" style="display:none">
+        <span>Keys go to the desktop. If some don't arrive, a browser extension
+          (Vimium and friends) is catching them — press <b>i</b> for insert mode,
+          or exclude <code>*://localhost:9800/*</code> and reload.</span>
+        <button id="kbd-hint-dismiss">Got it</button>
+      </div>
       <div class="placeholder" id="desktop-placeholder" style="display:none">
         <p>Desktop not available</p>
       </div>
@@ -1892,6 +1898,21 @@
     // ─── Init ───
     document.getElementById('desktop-iframe').src =
       `/vnc_lite.html?scale=true&path=desktop/websockify`;
+
+    // The desktop frame reports its first click; typing is about to begin, and
+    // a browser extension can silently eat those keys. Say so once.
+    window.addEventListener('message', (e) => {
+      if (e.data?.type !== 'open-computer:desktop-focus') return;
+      if (localStorage.getItem('oc-kbd-hint') === 'dismissed') return;
+      const hint = document.getElementById('kbd-hint');
+      if (!hint) return;
+      hint.style.display = 'flex';
+      document.getElementById('kbd-hint-dismiss')?.addEventListener('click', () => {
+        hint.style.display = 'none';
+        localStorage.setItem('oc-kbd-hint', 'dismissed');
+      }, { once: true });
+    });
+
     connectEvents();
     refreshDeliverables();
     loadConfig();
