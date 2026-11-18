@@ -268,6 +268,11 @@ Two exceptions matter here:
 `omarchy default agent` also persists in Omarchy's own state, so the harness can
 be switched at runtime from the CLI without rebuilding the image.
 
+The Hermes path is verified end to end in a guest: `omarchy-install-hermes-cli`
+completes, the browser login authenticates against the account, and a prompt run
+produces a real answer. Installing is the part to watch — it wants a display and
+network, so it belongs in a session where the desktop is up.
+
 ### How this repo wires it
 
 ```
