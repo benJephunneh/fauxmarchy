@@ -34,6 +34,13 @@ export const OMARCHY_CHANNEL = process.env.OPEN_COMPUTER_CHANNEL ?? 'stable';
 export const OMARCHY_MANIFEST_URL =
   `https://nightly.omarchy.org/${OMARCHY_CHANNEL}/latest.json`;
 
+// `latest.json` moves: it pointed at build 494 the day build 479 was baked, so a
+// fresh install would have pulled a different guest than the one this fork was
+// developed and tested against. The pin lives in the repo instead — a version,
+// a URL and a sha256 — and `base fetch` uses it by default. Updating the guest
+// means editing master/image.json on purpose, not waiting to be surprised.
+export const PINNED_IMAGE_MANIFEST = path.join(ROOT, 'master', 'image.json');
+
 // ── VM shape ─────────────────────────────────────────────────────────────────
 
 export const CPUS = 4;

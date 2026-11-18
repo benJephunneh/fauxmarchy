@@ -1,0 +1,11 @@
+{
+  "version": "4.5.0",
+  "channel": "stable",
+  "omarchy_version": "4.5.0-3",
+  "vm": {
+    "url": "https://nightly.omarchy.org/stable/4.5.0/479/omarchy-4.5.0.qcow2",
+    "sha256": "dcb401aabf1b01bf3c983a1b048bcd0ac7d66e4f5a755acd9452bf66e18cd5c4",
+    "size": 4182376448,
+    "unpacked": "https://nightly.omarchy.org/stable/4.5.0/479/unpacked/"
+  }
+}

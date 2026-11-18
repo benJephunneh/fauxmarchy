@@ -25,10 +25,25 @@ scans out pure black — see "Troubleshooting".
 open http://localhost:9800          # the agent's desktop, streamed
 ```
 
-`base fetch` reads `https://nightly.omarchy.org/<channel>/latest.json`, downloads
-the published preinstalled image and the `unpacked/` kernel files, and records
-provenance in `master/base_image/base.json`. Point `OPEN_COMPUTER_CHANNEL` at
-`edge` to track the nightly channel.
+`base fetch` downloads the published preinstalled image and the `unpacked/`
+kernel files, verifying the image against its sha256, and records provenance in
+`master/base_image/base.json`.
+
+**The guest version is pinned in `master/image.json`** — a version, a URL and a
+sha256 — and that file is what `fetch` reads by default. Channel manifests move:
+`stable/latest.json` pointed at build 494 while the image this fork was developed
+against was build 479, so following the channel would hand a new user a different
+guest than the one that works. Updating Omarchy is therefore an edit to
+`master/image.json` (bump `version`, `vm.url`, `vm.sha256`, `vm.size` and
+`vm.unpacked` together), followed by `base fetch --force` and a rebuild.
+
+- `base fetch --latest` follows `$OPEN_COMPUTER_CHANNEL` (`stable` or `edge`)
+  instead, for trying a newer release deliberately.
+- `base fetch --manifest <path|url>` takes an explicit manifest.
+
+The image itself is never committed: `.gitignore` covers `master/base_image/*.qcow2`
+and the keypair beside it. A clone downloads Omarchy on first run rather than
+carrying 4 GB through git.
 
 ## How a guest is put together
 

@@ -5,7 +5,7 @@ import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import {
   BASE_DIR, BASE_DISK, BASE_MANIFEST, UNPACKED_DIR, KERNEL_FILES, SETUP_DIR,
-  VM_USER, SSH_PORT_BASE, APP_PORT_BASE, OMARCHY_MANIFEST_URL,
+  VM_USER, SSH_PORT_BASE, APP_PORT_BASE, OMARCHY_MANIFEST_URL, PINNED_IMAGE_MANIFEST,
   kernelFilesPresent, renderNodeAvailable, RENDER_NODE,
 } from '../config.js';
 import {
@@ -62,12 +62,22 @@ export function registerBaseCommand(program: Command): void {
     .command('fetch')
     .description('Download the pinned Omarchy guest image and its kernel')
     .option('--force', 'Re-download even if the image is present')
-    .option('--manifest <url>', 'Override the channel manifest URL')
-    .action(async (opts: { force?: boolean; manifest?: string }) => {
-      const url = opts.manifest ?? OMARCHY_MANIFEST_URL;
-      const manifest = JSON.parse(spawnSync('curl', ['-fsSL', url], { encoding: 'utf8' }).stdout || '{}') as OmarchyManifest;
+    .option('--manifest <path|url>', 'Override the image manifest (pinned file by default)')
+    .option('--latest', 'Follow the channel instead of the pinned version')
+    .action(async (opts: { force?: boolean; manifest?: string; latest?: boolean }) => {
+      // Pinned by default: the guest image a build produces must be a decision,
+      // not whatever the channel happened to publish that morning.
+      let source: string;
+      if (opts.manifest) source = opts.manifest;
+      else if (opts.latest) source = OMARCHY_MANIFEST_URL;
+      else source = PINNED_IMAGE_MANIFEST;
+
+      const raw = /^https?:/.test(source)
+        ? spawnSync('curl', ['-fsSL', source], { encoding: 'utf8' }).stdout
+        : fs.readFileSync(source, 'utf8');
+      const manifest = JSON.parse(raw || '{}') as OmarchyManifest;
       if (!manifest.vm?.url || !manifest.vm?.sha256) {
-        jsonErr(`Could not read a VM image from ${url}`);
+        jsonErr(`Could not read a VM image from ${source}`);
       }
 
       fs.mkdirSync(BASE_DIR, { recursive: true });
