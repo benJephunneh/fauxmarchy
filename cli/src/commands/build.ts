@@ -92,12 +92,20 @@ export function registerBuildCommand(program: Command): void {
       }
 
       info('  Uploading supporting files...');
+      // The bundle ships a utils/ directory that the guest does not have yet on a
+      // fresh image, and `mv` into a missing directory fails silently because
+      // sshRun reports failure instead of throwing. Create it, then check every
+      // step: these files are only ever touched at tool-use time, so a silently
+      // skipped upload surfaces much later as a helper that does not exist.
+      const utilsDir = '/opt/open-computer/interface-service/utils';
+      const mk = sshRun(BASE_SSH_PORT, VM_USER, `sudo mkdir -p ${utilsDir}`);
+      if (!mk.ok) jsonErr(`Could not create ${utilsDir} in the guest`);
       for (const f of ['cdp-eval.js', 'cdp-input.js', 'browser-harvest.js', 'html-to-markdown.js']) {
         const src = path.join(SERVICE_DIR, 'dist', 'interface-service', 'utils', f);
-        if (fs.existsSync(src)) {
-          scpTo(BASE_SSH_PORT, VM_USER, src, `/tmp/${f}`);
-          sshRun(BASE_SSH_PORT, VM_USER, `sudo mv /tmp/${f} /opt/open-computer/interface-service/utils/${f}`);
-        }
+        if (!fs.existsSync(src)) jsonErr(`Bundled helper missing: ${src}`);
+        scpTo(BASE_SSH_PORT, VM_USER, src, `/tmp/${f}`);
+        const mv = sshRun(BASE_SSH_PORT, VM_USER, `sudo mv /tmp/${f} ${utilsDir}/${f}`);
+        if (!mv.ok) jsonErr(`Could not install ${utilsDir}/${f}`);
       }
 
       info('  Uploading extensions...');
@@ -196,6 +204,29 @@ WantedBy=multi-user.target`;
       sshRun(BASE_SSH_PORT, VM_USER,
         'sudo systemctl daemon-reload && sudo systemctl enable open-computer memory-manager && sudo systemctl restart open-computer memory-manager',
       );
+
+      // ── 3b. Assert the image really has what the agent runs ────────────────
+      // Every step above reports `{ ok }` and none of them threw, so a bake can
+      // finish green with a staging step dropped. Check the artifacts in the
+      // guest before shutting it down: these are read at tool-use time, long
+      // after the build has been forgotten.
+      info('  Verifying installed artifacts...');
+      const required = [
+        '/opt/open-computer/interface-service.cjs',
+        '/opt/open-computer/mcp-server.cjs',
+        '/opt/open-computer/start-service.sh',
+        '/opt/open-computer/public/index.html',
+        '/opt/open-computer/public/theme-omarchy.css',
+        `${utilsDir}/cdp-eval.js`,
+        `${utilsDir}/cdp-input.js`,
+        `${utilsDir}/browser-harvest.js`,
+        `${utilsDir}/html-to-markdown.js`,
+      ];
+      const check = sshRun(BASE_SSH_PORT, VM_USER,
+        `for f in ${required.join(' ')}; do [ -f "$f" ] || echo "MISSING $f"; done; true`);
+      if (!check.ok) jsonErr('Could not verify installed artifacts in the guest');
+      const missing = check.output.split('\n').filter((l) => l.startsWith('MISSING '));
+      if (missing.length) jsonErr(`Bake incomplete:\n  ${missing.join('\n  ')}`);
 
       // ── 4. Shut down ───────────────────────────────────────────────────────
       info('');
