@@ -149,6 +149,20 @@ The health check proves the input path is real by reading `/proc/bus/input/devic
 for the QEMU USB keyboard — the failure mode we hit was focus dispatches
 returning `ok` and `wtype` exiting 0 while nothing typed.
 
+## Keyboard repeat
+
+Hyprland owns key repeat in the guest (`repeat_rate` per second,
+`repeat_delay` in ms). Omarchy's default is 40/250, which is noticeably twitchier
+than the 30/400 most people run locally, and its user config ships the values
+commented out. Provisioning appends an explicit `hl.config` block to
+`~/.config/hypr/input.lua`, so a guest driven from this workstation repeats keys
+at the same speed as the workstation. Override at build time with
+`OC_KEY_REPEAT_RATE` and `OC_KEY_REPEAT_DELAY`.
+
+Note that `hyprctl keyword` cannot change these once the Lua config is in use —
+Hyprland refuses with "keyword can't work with non-legacy parsers". Edit the file
+and let the config reload, or use `hyprctl eval`.
+
 ## Keyboard ownership in the viewer
 
 The desktop is an iframe running noVNC, so keystrokes pass through the user's

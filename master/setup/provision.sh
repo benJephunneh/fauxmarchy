@@ -368,6 +368,37 @@ fi
 log "Setting a dark theme"
 run_user omarchy theme set matte-black >/dev/null 2>&1 || true
 
+log "Matching the host's key repeat"
+# Hyprland owns key repeat in this image (repeat_rate per second, repeat_delay
+# in ms). Omarchy's own default is 40/250 — noticeably twitchier than the 30/400
+# most people settle on locally — and its user file ships those values commented
+# out, so the guest ran at Omarchy's setting. Someone typing into a guest they
+# also use locally expects the keys to feel the same, so the golden image
+# carries the host's values. Override with OC_KEY_REPEAT_RATE/DELAY at build.
+INPUT_LUA="$HOME_DIR/.config/hypr/input.lua"
+KEY_REPEAT_RATE="${OC_KEY_REPEAT_RATE:-30}"
+KEY_REPEAT_DELAY="${OC_KEY_REPEAT_DELAY:-400}"
+if [ -f "$INPUT_LUA" ]; then
+  if grep -q "matched to the workstation driving this guest" "$INPUT_LUA"; then
+    log "  already set in $(basename "$INPUT_LUA")"
+  else
+    cat >> "$INPUT_LUA" <<LUA
+
+-- Keyboard repeat, matched to the workstation driving this guest.
+hl.config({
+  input = {
+    repeat_rate = ${KEY_REPEAT_RATE},
+    repeat_delay = ${KEY_REPEAT_DELAY},
+  },
+})
+LUA
+    chown "$USER_NAME:" "$INPUT_LUA"
+    log "  repeat_rate=${KEY_REPEAT_RATE} repeat_delay=${KEY_REPEAT_DELAY}"
+  fi
+else
+  log "  WARNING: $INPUT_LUA missing; key repeat stays at the Hyprland default"
+fi
+
 systemctl daemon-reload
 systemctl enable wayvnc websockify open-computer memory-manager open-computer-health >/dev/null 2>&1 || true
 # Restart anything already running: a websockify that started before noVNC's
