@@ -7,7 +7,7 @@ import {
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
 import { basePidfile, baseMonitorSock } from '../registry.js';
-import { fetchBaseImage } from './base.js';
+import { fetchBaseImage, provisionBaseImage } from './base.js';
 import {
   isRunning, startVm, waitForShutdown, qemuImgConvert,
   fileSize, formatBytes, credentialPayload,
@@ -66,6 +66,14 @@ export function registerBuildCommand(program: Command): void {
       if (!waitForSsh(BASE_SSH_PORT, VM_USER, 30, 2)) {
         jsonErr('Timed out waiting for base image SSH.');
       }
+
+      // ── 2b. Provision ──────────────────────────────────────────────────────
+      // The published Omarchy image is stock: tiled windows, its own key repeat,
+      // no wayvnc, no harness, an updater that rolls forward. Provisioning is
+      // what makes it Fauxmarchy, so a build that skipped it would hand a fresh
+      // clone something that is not this product.
+      provisionBaseImage();
+      info('');
 
       // ── 3. Bake into base image ────────────────────────────────────────────
       info('=== Baking into base image ===');

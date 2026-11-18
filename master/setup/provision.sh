@@ -423,6 +423,26 @@ printf 'o.workspace_mode({ default = "floating" })\n' >"$MODES_DIR/default.lua"
 chown "$USER_NAME:" "$MODES_DIR/default.lua"
 log "  default workspace mode = floating"
 
+log "Moving the bar to the bottom"
+# Windows-like placement: the bar sits at the bottom like a taskbar. This is the
+# user's shell.json, so it stays editable afterwards — it is a default, not a
+# lock. Verified by screenshot: a uniform strip at the bottom edge, not the top.
+SHELL_JSON="$HOME_DIR/.config/omarchy/shell.json"
+if [ -f "$SHELL_JSON" ]; then
+  CURRENT_BAR="$(jq -r '.bar.position // "top"' "$SHELL_JSON" 2>/dev/null || echo top)"
+  if [ "$CURRENT_BAR" = "bottom" ]; then
+    log "  bar already at the bottom"
+  else
+    jq '.bar.position = "bottom"' "$SHELL_JSON" >/tmp/shell.json.new \
+      && install -m644 -o "$USER_NAME" -g "$USER_NAME" /tmp/shell.json.new "$SHELL_JSON" \
+      && log "  bar position: ${CURRENT_BAR} → bottom" \
+      || log "  WARNING: could not move the bar"
+    rm -f /tmp/shell.json.new
+  fi
+else
+  log "  WARNING: $SHELL_JSON missing; bar stays where it is"
+fi
+
 log "Pinning Omarchy"
 # The image is the unit of update. An agent that runs omarchy-update drifts away
 # from the version this fork was tested against, and a rolling pacman -Syu can

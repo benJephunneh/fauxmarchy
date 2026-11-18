@@ -132,6 +132,44 @@ export function fetchBaseImage(opts: FetchImageOptions = {}): void {
   }
 }
 
+/**
+ * Apply master/setup/provision.sh to the base image.
+ *
+ * Exported because `build` calls it. A fresh clone has Omarchy's published
+ * image, which knows nothing about this fork: no wayvnc, no harness, no key
+ * repeat, tiled windows, and an updater that will happily roll the guest
+ * forward. Every one of those is a provisioning step, so provisioning has to be
+ * part of the install path rather than a command the reader has to discover.
+ */
+export function provisionBaseImage(): void {
+  ensureBaseKey();
+  info('=== Provisioning base image ===');
+  if (!waitForSsh(BASE_SSH_PORT, VM_USER, 60, 3)) {
+    jsonErr('SSH not reachable. Is the base image running? Try: open-computer base up');
+  }
+  info('  Copying provisioning files...');
+  scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, 'provision.sh'), '/tmp/provision.sh');
+  for (const f of ['a11y-harvest.py', 'a11y-action.py', 'a11y-window.py', 'a11y-tree.py', 'curl-wrapper.sh']) {
+    scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, f), `/tmp/${f}`);
+  }
+  // Guest-side scripts live in their own directory. provisioning installs
+  // them by name, so a missing upload is a missing feature in the image —
+  // stage the whole directory rather than a hand-kept list.
+  const guestDir = path.join(SETUP_DIR, 'guest');
+  for (const f of fs.readdirSync(guestDir)) {
+    if (f.startsWith('.')) continue;
+    scpTo(BASE_SSH_PORT, VM_USER, path.join(guestDir, f), `/tmp/guest-${f}`);
+  }
+  const run = sshRun(BASE_SSH_PORT, VM_USER,
+    'chmod +x /tmp/provision.sh && sudo /tmp/provision.sh', { silent: true });
+  if (!run.ok) {
+    process.stderr.write(run.output);
+    jsonErr('Provisioning failed (see output above).');
+  }
+  if (isJsonMode()) jsonOk({ ok: true });
+  else info('Provisioning complete.');
+}
+
 export function registerBaseCommand(program: Command): void {
   const base = program.command('base').description('Golden image management');
 
@@ -186,34 +224,7 @@ export function registerBaseCommand(program: Command): void {
   base
     .command('provision')
     .description('Run master/setup/provision.sh on the base image (Omarchy)')
-    .action(() => {
-      ensureBaseKey();
-      info('=== Provisioning base image ===');
-      if (!waitForSsh(BASE_SSH_PORT, VM_USER, 60, 3)) {
-        jsonErr('SSH not reachable. Is the base image running? Try: open-computer base up');
-      }
-      info('  Copying provisioning files...');
-      scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, 'provision.sh'), '/tmp/provision.sh');
-      for (const f of ['a11y-harvest.py', 'a11y-action.py', 'a11y-window.py', 'a11y-tree.py', 'curl-wrapper.sh']) {
-        scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, f), `/tmp/${f}`);
-      }
-      // Guest-side scripts live in their own directory. provisioning installs
-      // them by name, so a missing upload is a missing feature in the image —
-      // stage the whole directory rather than a hand-kept list.
-      const guestDir = path.join(SETUP_DIR, 'guest');
-      for (const f of fs.readdirSync(guestDir)) {
-        if (f.startsWith('.')) continue;
-        scpTo(BASE_SSH_PORT, VM_USER, path.join(guestDir, f), `/tmp/guest-${f}`);
-      }
-      const run = sshRun(BASE_SSH_PORT, VM_USER,
-        'chmod +x /tmp/provision.sh && sudo /tmp/provision.sh', { silent: true });
-      if (!run.ok) {
-        process.stderr.write(run.output);
-        jsonErr('Provisioning failed (see output above).');
-      }
-      if (isJsonMode()) jsonOk({ ok: true });
-      else info('Provisioning complete.');
-    });
+    .action(() => provisionBaseImage());
 
   base
     .command('compact')
