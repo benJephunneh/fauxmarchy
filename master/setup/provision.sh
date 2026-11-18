@@ -410,6 +410,19 @@ else
   log "  WARNING: $INPUT_LUA missing; key repeat stays at the Hyprland default"
 fi
 
+log "Making floating windows the default layout"
+# Omarchy's workspace modes are dwindle (its name for tiling), scrolling and
+# floating. Tiling suits a workstation with a physical keyboard; it suits a guest
+# driven through a browser badly, because a tiled window has no titlebar and the
+# only way to move it is a Super drag the host compositor eats. Floating gives
+# ordinary windows — their own size, their own position, movable by their own
+# decoration — which is what a desktop in a browser tab should look like.
+MODES_DIR="$HOME_DIR/.local/state/omarchy/workspace-layouts"
+install -d -o "$USER_NAME" -g "$USER_NAME" -m755 "$MODES_DIR"
+printf 'o.workspace_mode({ default = "floating" })\n' >"$MODES_DIR/default.lua"
+chown "$USER_NAME:" "$MODES_DIR/default.lua"
+log "  default workspace mode = floating"
+
 log "Pinning Omarchy"
 # The image is the unit of update. An agent that runs omarchy-update drifts away
 # from the version this fork was tested against, and a rolling pacman -Syu can
@@ -428,17 +441,34 @@ else
   log "  IgnorePkg = omarchy under [options]"
 fi
 
-# Shadow the real updater so an agent (or a curious user) gets an explanation
-# rather than a half-finished upgrade. /usr/local/bin wins on PATH.
-cat > /usr/local/bin/omarchy-update <<'PINNED'
-#!/bin/bash
-echo "omarchy-update is disabled in Open Computer."
-echo "This image is pinned to omarchy $(pacman -Q omarchy 2>/dev/null | awk '{print $2}')."
-echo "Rebuild the base image (./open-computer build) to move to a newer Omarchy."
-exit 1
-PINNED
-chmod 0755 /usr/local/bin/omarchy-update
-log "  omarchy-update → pinned stub (image at ${PINNED_OMARCHY:-unknown})"
+# Intercept the updater instead of deleting it: an update is the user's call, but
+# it must come with a warning and a confirmation, because a rolling pacman -Syu
+# pulls compositor, portal and shell changes out from under wayvnc/websockify,
+# the viewer's Super translation and the harness units. `omarchy update` runs
+# `script -qefc /usr/bin/omarchy-update` by absolute path, so the /usr/local/bin
+# name alone is not enough — install the guard over both.
+GUARD=/tmp/guest-omarchy-update
+if [ -f "$GUARD" ]; then
+  install -d -m755 /usr/local/libexec/fauxmarchy
+  # Preserve the real updater once; a rerun must not copy the guard onto itself.
+  if ! grep -q "Fauxmarchy: this guest is a pinned image" /usr/bin/omarchy-update 2>/dev/null; then
+    install -m755 /usr/bin/omarchy-update /usr/local/libexec/fauxmarchy/omarchy-update-real
+  fi
+  install -m755 "$GUARD" /usr/bin/omarchy-update
+  install -m755 "$GUARD" /usr/local/bin/omarchy-update
+  log "  omarchy-update → guarded (image at ${PINNED_OMARCHY:-unknown})"
+else
+  log "  WARNING: $GUARD missing; omarchy-update is not guarded"
+fi
+
+# The desktop shell polls this every six hours and badges the bar when it can
+# find updates. A pinned guest must not advertise updates it must not take.
+if [ -f /tmp/guest-omarchy-update-available ]; then
+  install -m755 /tmp/guest-omarchy-update-available /usr/local/bin/omarchy-update-available
+  log "  omarchy-update-available → never reports updates (no autonomous check)"
+else
+  log "  WARNING: update-available stub missing; the bar may still badge updates"
+fi
 
 systemctl daemon-reload
 systemctl enable wayvnc websockify open-computer memory-manager open-computer-health >/dev/null 2>&1 || true

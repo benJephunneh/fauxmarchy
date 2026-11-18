@@ -197,6 +197,14 @@ export function registerBaseCommand(program: Command): void {
       for (const f of ['a11y-harvest.py', 'a11y-action.py', 'a11y-window.py', 'a11y-tree.py', 'curl-wrapper.sh']) {
         scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, f), `/tmp/${f}`);
       }
+      // Guest-side scripts live in their own directory. provisioning installs
+      // them by name, so a missing upload is a missing feature in the image —
+      // stage the whole directory rather than a hand-kept list.
+      const guestDir = path.join(SETUP_DIR, 'guest');
+      for (const f of fs.readdirSync(guestDir)) {
+        if (f.startsWith('.')) continue;
+        scpTo(BASE_SSH_PORT, VM_USER, path.join(guestDir, f), `/tmp/guest-${f}`);
+      }
       const run = sshRun(BASE_SSH_PORT, VM_USER,
         'chmod +x /tmp/provision.sh && sudo /tmp/provision.sh', { silent: true });
       if (!run.ok) {

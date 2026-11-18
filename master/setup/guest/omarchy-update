@@ -1,0 +1,51 @@
+#!/bin/bash
+# Installed by Fauxmarchy (master/setup/guest/omarchy-update).
+#
+# Shadowing the /usr/local/bin name is not enough: `omarchy update` runs
+# `script -qefc /usr/bin/omarchy-update` by absolute path, so this file is
+# installed over /usr/bin/omarchy-update as well. The real updater it replaces
+# is preserved at /usr/local/libexec/fauxmarchy/omarchy-update-real.
+
+REAL=/usr/local/libexec/fauxmarchy/omarchy-update-real
+if [[ ! -x $REAL ]]; then
+  echo "Fauxmarchy: the original updater is missing from $REAL." >&2
+  echo "Nothing was changed. Restore it with: pacman -S omarchy" >&2
+  exit 1
+fi
+
+force=0
+[[ ${1:-} == --force ]] && { force=1; shift; }
+
+pinned="$(pacman -Q omarchy 2>/dev/null | awk '{print $2}')"
+
+cat >&2 <<MSG
+
+  Fauxmarchy: this guest is a pinned image, not a managed install.
+
+    Omarchy here:   ${pinned:-unknown}
+
+  A system update replaces the compositor, portal, shell and agent tracking
+  this sandbox is built on. The Wayland stream, the viewer's Super translation
+  and the harness units can all stop working, and an update cannot be undone
+  from inside the guest.
+
+  Moving forward means rebuilding the image on the host, not updating here:
+      ./open-computer build          (the pin lives in master/image.json)
+
+MSG
+
+if (( ! force )); then
+  if [[ ! -t 0 ]]; then
+    echo "  Non-interactive: nothing was changed." >&2
+    exit 1
+  fi
+  printf '  Type "update anyway" to continue: '
+  read -r answer
+  if [[ $answer != "update anyway" ]]; then
+    echo "  Cancelled. Nothing was changed."
+    exit 1
+  fi
+fi
+
+echo "  Proceeding anyway. If this breaks the guest, rebuild from the host." >&2
+exec "$REAL" "$@"
