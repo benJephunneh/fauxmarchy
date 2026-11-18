@@ -223,7 +223,8 @@ WantedBy=multi-user.target`;
         `${utilsDir}/html-to-markdown.js`,
       ];
       const check = sshRun(BASE_SSH_PORT, VM_USER,
-        `for f in ${required.join(' ')}; do [ -f "$f" ] || echo "MISSING $f"; done; true`);
+        `for f in ${required.join(' ')}; do [ -f "$f" ] || echo "MISSING $f"; done; true`,
+        { silent: true });
       if (!check.ok) jsonErr('Could not verify installed artifacts in the guest');
       const missing = check.output.split('\n').filter((l) => l.startsWith('MISSING '));
       if (missing.length) jsonErr(`Bake incomplete:\n  ${missing.join('\n  ')}`);

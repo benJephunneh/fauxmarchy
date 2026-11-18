@@ -358,8 +358,19 @@ else
 fi
 PI_BIN="$(su - "$USER_NAME" -c 'command -v pi' 2>/dev/null | tail -1 || true)"
 [ -z "$PI_BIN" ] && PI_BIN="$(command -v pi 2>/dev/null || true)"
-if [ -n "$PI_BIN" ]; then
-  ln -sf "$PI_BIN" /usr/local/bin/pi
+# Re-running provisioning must not point the link at itself. `command -v pi`
+# resolves through /usr/local/bin first, so on a second pass it returns the very
+# link written below, and `ln -sf` happily creates /usr/local/bin/pi -> itself:
+# every launch then dies with `spawn ELOOP`. Resolve to the real binary.
+if [ "$PI_BIN" = "/usr/local/bin/pi" ] || [ -L "$PI_BIN" ]; then
+  PI_BIN="$(readlink -f "$PI_BIN" 2>/dev/null || true)"
+fi
+case "$PI_BIN" in
+  ''|/usr/local/bin/pi|/usr/local/bin/*) PI_BIN=/usr/bin/pi ;;
+esac
+[ -x "$PI_BIN" ] || PI_BIN=/usr/bin/pi
+if [ -x "$PI_BIN" ]; then
+  ln -sfn "$PI_BIN" /usr/local/bin/pi
   log "  pi $(/usr/local/bin/pi --version 2>/dev/null | head -1) → /usr/local/bin/pi"
 else
   log "  WARNING: pi install failed; the pi harness will not run"
