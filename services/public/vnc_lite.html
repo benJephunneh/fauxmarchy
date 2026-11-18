@@ -41,6 +41,37 @@
 
     rfb.scaleViewport = scale;
     rfb.resizeSession = !scale;
+
+    // ── Keyboard ownership ──────────────────────────────────────────────────
+    // Everything typed here belongs to the guest desktop, not to the browser
+    // around it. Without this, Backspace and Alt+Arrow reach the browser and
+    // navigate the viewer away mid-task, which is the first thing a new user
+    // hits. Nothing in this document is a local text field, so the guard can
+    // be unconditional.
+    const CAPTURED = new Set(['Backspace', 'Alt+ArrowLeft', 'Alt+ArrowRight']);
+
+    document.addEventListener('keydown', (e) => {
+      const combo = e.altKey ? `Alt+${e.key}` : e.key;
+      if (CAPTURED.has(combo)) e.preventDefault();
+    }, true);
+
+    // Chrome and Edge can go further and hand every key to the page: without
+    // this, Ctrl+W/Ctrl+T and friends still fire. The lock needs a user
+    // gesture, so it is taken on the first click into the desktop and re-taken
+    // afterwards (the browser drops it on Escape).
+    const screenEl = document.getElementById('screen');
+    let locked = false;
+    async function grabKeyboard() {
+      if (locked || !navigator.keyboard?.lock) return;
+      try {
+        await navigator.keyboard.lock();
+        locked = true;
+      } catch {
+        // Firefox and Safari have no Keyboard Lock; the guard above still
+        // covers navigation shortcuts.
+      }
+    }
+    screenEl.addEventListener('pointerdown', grabKeyboard);
   </script>
 </head>
 <body>

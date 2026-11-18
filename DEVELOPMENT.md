@@ -149,6 +149,28 @@ The health check proves the input path is real by reading `/proc/bus/input/devic
 for the QEMU USB keyboard — the failure mode we hit was focus dispatches
 returning `ok` and `wtype` exiting 0 while nothing typed.
 
+## Keyboard ownership in the viewer
+
+The desktop is an iframe running noVNC, so keystrokes pass through the user's
+own browser on the way to the guest. By default that browser keeps Backspace and
+Alt+Arrow as "navigate back", which means a user deleting a character in the
+guest gets thrown out of the session — the first thing anyone hits.
+
+`vnc_lite.html` therefore claims the keyboard at two levels:
+
+- a capture-phase `keydown` guard that calls `preventDefault()` on Backspace and
+  Alt+Left/Right. Nothing in that document is a local text field, so it is
+  unconditional, and it works in every browser. The parent UI's own inputs are in
+  a different document and keep normal editing behaviour.
+- `navigator.keyboard.lock()` on the first pointer-down into the desktop, where
+  the browser supports it (Chrome, Edge). That also takes Ctrl+W, Ctrl+T and the
+  rest. Firefox and Safari have no Keyboard Lock API; the guard above still
+  covers navigation. Escape releases the lock, so it is re-taken on the next
+  click into the desktop.
+
+Note the deliberate split: the prompt bar and sidebar are ordinary browser UI and
+should swallow their own shortcuts. Only the desktop surface grabs the keyboard.
+
 
 ## Troubleshooting
 
