@@ -1,5 +1,6 @@
 const path = require("path");
 const { settings, HEADLESS, AGENT_NAME, DELIVERABLES_DIR } = require("../config");
+const harnesses = require("../harnesses");
 const { workspace, currentAgentStatus } = require("../workspace");
 const { broadcast } = require("../broadcast");
 const { clearPendingInterrupt } = require("../interrupt");
@@ -230,7 +231,12 @@ function registerApiRoutes(app) {
   app.post("/api/v1/prompt", async (req, res) => {
     const { prompt } = req.body;
     if (!prompt) return res.status(400).json({ error: "prompt is required" });
-    if (!settings.OPENAI_API_KEY && !settings.OPENAI_BASE_URL) {
+    // A harness that carries its own credentials (Codex, bound to a ChatGPT login)
+    // has no use for an API key, and demanding one made a logged-in chat box refuse
+    // every prompt with "OPENAI_API_KEY not configured".
+    const harness = harnesses.get(harnesses.selected());
+    const needsApiKey = harness.requiresApiKey !== false;
+    if (needsApiKey && !settings.OPENAI_API_KEY && !settings.OPENAI_BASE_URL) {
       return res.status(500).json({
         error:
           "OPENAI_API_KEY not configured — POST /api/v1/config with api_key " +

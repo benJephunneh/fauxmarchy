@@ -92,6 +92,9 @@ module.exports = {
   steer: false,
   tools: "mcp",
   needsExtensionFlags: false,
+  // Codex authenticates with `codex login`, so the chat box must not demand an API
+  // key before letting it run. This flag is what the prompt route consults.
+  requiresApiKey: false,
   ensureTools,
 
   build({ prompt, resumeId }) {

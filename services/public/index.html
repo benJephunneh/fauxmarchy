@@ -1720,6 +1720,13 @@
           : chosen.state;
         status.classList.toggle('warn', chosen.state !== 'ready');
       }
+      // An API key is meaningless for a harness that logs in, so stop claiming the
+      // chat box is "not configured" when it is ready to go.
+      const apiStatus = document.getElementById('config-status');
+      if (data.selected === 'codex' && chosen && chosen.state === 'ready') {
+        apiStatus.textContent = 'not needed (ChatGPT login)';
+        apiStatus.classList.remove('warn');
+      }
       const showLogin = data.selected === 'codex' && codex && codex.installed && codex.state !== 'ready';
       loginBtn.style.display = showLogin ? '' : 'none';
     }
