@@ -194,15 +194,22 @@ module.exports = {
             output_tokens: event.usage?.output_tokens,
           },
         };
-      case "turn.failed":
+      case "turn.failed": {
         // Codex reports a refused or failed turn as its own event. Without this
         // the UI sits on an empty turn with no explanation — which is how the
         // unsupported-model failure first looked.
+        const reason = event.error?.message || "unknown error";
+        // 401 here means the login expired or was never done; say so in the terms
+        // the user has, which is the config panel, not an HTTP status.
+        const hint = /401|unauthorized|not logged in|missing bearer/i.test(reason)
+          ? "Codex is not logged in — open Config and press “Log in to Codex”."
+          : null;
         return {
           type: "message_end",
-          finalText: `Codex could not run: ${event.error?.message || "unknown error"}`,
+          finalText: hint ? `Codex could not run: ${hint}\n\n(${reason})` : `Codex could not run: ${reason}`,
           usage: {},
         };
+      }
       case "error":
         return event.message
           ? { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: `\n[codex] ${event.message}\n` } }
