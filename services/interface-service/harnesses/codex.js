@@ -26,17 +26,31 @@ function instructionsPath() {
   return path.join(process.env.HOME || os.homedir(), ".agents", "AGENTS.md");
 }
 
+/**
+ * Codex reads AGENTS.md from the working directory and from ~/.codex, not from
+ * ~/.agents — the shared path Omarchy links into the other harnesses. Writing only
+ * there meant Codex ran with no instructions at all: it fell back to bash, launched
+ * GUI apps from the shell, and linked a local file where a deliverable belonged,
+ * all of which the rules forbid. So the text goes to both places.
+ */
+function codexInstructionsPath() {
+  return path.join(process.env.HOME || os.homedir(), ".codex", "AGENTS.md");
+}
+
 function writeInstructions(systemPrompt) {
   if (!systemPrompt) return null;
-  const file = instructionsPath();
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, systemPrompt.trim() + "\n", "utf8");
-    return file;
-  } catch (err) {
-    console.error(`[codex] could not write instructions: ${err.message}`);
-    return null;
+  const body = systemPrompt.trim() + "\n";
+  let written = null;
+  for (const file of [instructionsPath(), codexInstructionsPath()]) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body, "utf8");
+      written = file;
+    } catch (err) {
+      console.error(`[codex] could not write instructions to ${file}: ${err.message}`);
+    }
   }
+  return written;
 }
 
 /**
