@@ -400,18 +400,14 @@ else
   log "  codex not installed; the codex harness will not run"
 fi
 
-# Codex ships with reasoning effort at xhigh, which costs 30-60 s before the first
-# token — the wrong default for a chat box someone is typing into. Medium is the
-# baked default; it stays an ordinary config line the user can raise again.
-CODEX_CONFIG="$HOME_DIR/.codex/config.toml"
-if [ -f "$CODEX_CONFIG" ]; then
-  if grep -q '^model_reasoning_effort' "$CODEX_CONFIG"; then
-    sed -i 's/^model_reasoning_effort *=.*/model_reasoning_effort = "medium"/' "$CODEX_CONFIG"
-  elif grep -q '^model *=' "$CODEX_CONFIG"; then
-    sed -i '/^model *=/a model_reasoning_effort = "medium"' "$CODEX_CONFIG"
-  fi
-  chown "$USER_NAME:$USER_NAME" "$CODEX_CONFIG"
-  log "  codex reasoning effort → $(grep '^model_reasoning_effort' "$CODEX_CONFIG" | cut -d'"' -f2)"
+# Codex defaults to reasoning effort xhigh, which costs 30-60 s before the first
+# token — the wrong default for a chat box someone is typing into. A fresh image
+# has no ~/.codex/config.toml at all (Codex writes one on first run), so this
+# creates it rather than waiting for a file that is not there yet.
+if [ -d "$HOME_DIR/.codex" ]; then
+  EFFORT_LINE="$(bash /tmp/guest-codex-defaults "$HOME_DIR" medium)"
+  chown "$USER_NAME:$USER_NAME" "$HOME_DIR/.codex/config.toml"
+  log "  codex reasoning effort → $(printf '%s' "$EFFORT_LINE" | cut -d'"' -f2)"
 fi
 
 log "Matching the host's key repeat"

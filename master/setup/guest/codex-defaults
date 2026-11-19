@@ -1,0 +1,26 @@
+#!/bin/bash
+# Give a Codex home a reasoning-effort default without waiting for Codex to write
+# one: a fresh guest has no config.toml at all, and the file Codex does write
+# defaults to xhigh (30-60 s before the first token).
+#
+# Usage: codex-defaults [user-home] [effort]
+# Prints the resulting line so a caller can log what actually landed.
+set -eu
+
+HOME_DIR="${1:?usage: codex-defaults <user-home> [effort]}"
+EFFORT="${2:-medium}"
+CONFIG="$HOME_DIR/.codex/config.toml"
+
+mkdir -p "$HOME_DIR/.codex"
+
+if [ ! -f "$CONFIG" ]; then
+  printf 'model_reasoning_effort = "%s"\n' "$EFFORT" > "$CONFIG"
+elif grep -q '^model_reasoning_effort' "$CONFIG"; then
+  sed -i "s/^model_reasoning_effort *=.*/model_reasoning_effort = \"$EFFORT\"/" "$CONFIG"
+else
+  # Top-level keys must precede tables, so this goes on the first line rather
+  # than after `model = ...` (which may sit above a [section] header).
+  sed -i "1i model_reasoning_effort = \"$EFFORT\"" "$CONFIG"
+fi
+
+grep '^model_reasoning_effort' "$CONFIG" | head -1

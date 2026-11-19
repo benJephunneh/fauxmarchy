@@ -76,24 +76,36 @@ function ensureTools() {
   } catch {
     text = "";
   }
-  if (text.includes(header)) return;
 
-  const block = [
-    "",
-    header,
-    `command = "node"`,
-    `args = ["${MCP_BUNDLE}"]`,
-    "",
-    "# Codex refuses to start a server it has not been told to trust; this is the",
-    "# same bundle the other harnesses use, run as this same user.",
-    `[mcp_servers.${MCP_SERVER_NAME}.env]`,
-    `OPEN_COMPUTER_MCP = "1"`,
-    "",
-  ].join("\n");
+  // A brand-new agent has no config.toml until Codex writes one, and the default it
+  // writes is xhigh — 30-60 s before the first token. Set medium once; a value the
+  // user has chosen is theirs and is never overwritten.
+  let next = text;
+  if (!/^model_reasoning_effort\s*=/m.test(next)) {
+    next = `model_reasoning_effort = "medium"\n${next}`;
+  }
+
+  if (!next.includes(header)) {
+    const block = [
+      "",
+      header,
+      `command = "node"`,
+      `args = ["${MCP_BUNDLE}"]`,
+      "",
+      "# Codex refuses to start a server it has not been told to trust; this is the",
+      "# same bundle the other harnesses use, run as this same user.",
+      `[mcp_servers.${MCP_SERVER_NAME}.env]`,
+      `OPEN_COMPUTER_MCP = "1"`,
+      "",
+    ].join("\n");
+    next = `${next}${next.endsWith("\n") || !next ? "" : "\n"}${block}`;
+  }
+
+  if (next === text) return;
 
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, `${text}${text.endsWith("\n") || !text ? "" : "\n"}${block}`, "utf8");
+    fs.writeFileSync(file, next, "utf8");
     console.error(`[codex] registered desktop tools in ${file}`);
   } catch (err) {
     console.error(`[codex] could not register desktop tools: ${err.message}`);

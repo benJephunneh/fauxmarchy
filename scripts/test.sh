@@ -20,6 +20,7 @@ run "service tests" bash -c 'set -o pipefail; cd services && node --test test/*.
 run "provision.sh syntax" bash -n master/setup/provision.sh
 run "guest script syntax" bash -c 'for f in master/setup/guest/*; do bash -n "$f" || exit 1; done'
 run "pi symlink regression" bash master/setup/tests/pi-symlink.sh
+run "codex effort regression" bash master/setup/tests/codex-effort.sh
 
 printf '\n'
 if (( fail )); then echo "Some checks failed."; exit 1; fi
