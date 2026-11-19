@@ -35,19 +35,14 @@
     }
     header h1 img { height: 20px; }
     header h1 span { opacity: 0.4; font-weight: 400; margin: 0 2px; }
-    /* The wordmark is two halves: "Faux" hand-written, "marchy" struck in the same
-       block letters Omarchy uses for its own logo. Z003 is URW Chancery, present on
-       the desktop image, so it needs no web font. */
-    header h1 .brand-faux {
-      font-family: "Z003", "URW Chancery L", "Brush Script MT", cursive;
-      font-style: italic; font-size: 34px; line-height: 1;
-      letter-spacing: 0; margin-right: 2px; margin-bottom: 2px;
-    }
-    header h1 .brand-ascii {
-      margin: 0; padding: 0;
-      font-family: "SF Mono", "Fira Code", "Consolas", monospace;
-      font-size: 6px; line-height: 6px; letter-spacing: 0;
-      color: #7aa2f7; white-space: pre;
+    /* The wordmark is one image so it can be drawn in any editor: replace
+       public/fauxmarchy-wordmark.svg with artwork of the same height (64px
+       source, shown at 32px) and nothing else needs to change. If the file is
+       missing, the text fallback keeps the header from collapsing. */
+    header h1 .brand-mark { height: 32px; width: auto; display: block; }
+    header h1 .brand-text {
+      font-family: "Z003", "URW Chancery L", cursive;
+      font-style: italic; font-size: 30px; line-height: 1;
     }
 
     .status {
@@ -494,12 +489,8 @@
 <body>
   <header>
     <h1 class="header-title" aria-label="Fauxmarchy">
-      <span class="brand-faux" aria-hidden="true">Faux</span>
-      <pre class="brand-ascii" aria-hidden="true">█ █ █  ███  █ ██   ████ █     █   █
-█████ █   █ ██  █ █     █     █   █
-█ █ █ █████ █     █     ████   ████
-█ █ █ █   █ █     █     █   █     █
-█ █ █ █████ █      ████ █   █ ████ </pre>
+      <img class="brand-mark" src="fauxmarchy-wordmark.svg" alt="Fauxmarchy"
+           onerror="var s=document.createElement('span');s.className='brand-text';s.textContent='Fauxmarchy';this.replaceWith(s);">
     </h1>
     <div class="header-actions">
       <div class="status">
