@@ -400,6 +400,20 @@ else
   log "  codex not installed; the codex harness will not run"
 fi
 
+# Codex ships with reasoning effort at xhigh, which costs 30-60 s before the first
+# token — the wrong default for a chat box someone is typing into. Medium is the
+# baked default; it stays an ordinary config line the user can raise again.
+CODEX_CONFIG="$HOME_DIR/.codex/config.toml"
+if [ -f "$CODEX_CONFIG" ]; then
+  if grep -q '^model_reasoning_effort' "$CODEX_CONFIG"; then
+    sed -i 's/^model_reasoning_effort *=.*/model_reasoning_effort = "medium"/' "$CODEX_CONFIG"
+  elif grep -q '^model *=' "$CODEX_CONFIG"; then
+    sed -i '/^model *=/a model_reasoning_effort = "medium"' "$CODEX_CONFIG"
+  fi
+  chown "$USER_NAME:$USER_NAME" "$CODEX_CONFIG"
+  log "  codex reasoning effort → $(grep '^model_reasoning_effort' "$CODEX_CONFIG" | cut -d'"' -f2)"
+fi
+
 log "Matching the host's key repeat"
 # Hyprland owns key repeat in this image (repeat_rate per second, repeat_delay
 # in ms). Omarchy's own default is 40/250 — noticeably twitchier than the 30/400

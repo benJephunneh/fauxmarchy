@@ -37,6 +37,43 @@ function writeHarnessEnv(name: string, harness: string): void {
   fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
 }
 
+interface CreateOptions {
+  start: boolean;
+  dev?: boolean;
+  graphics?: 'gl' | 'vnc' | 'none';
+  harness?: string;
+}
+
+/** Create an agent's overlay, key and record. Shared by `create` and `start`. */
+function createAgent(name: string, opts: CreateOptions) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+    jsonErr('Invalid name. Use alphanumeric, dash, underscore.');
+  }
+  if (agentExists(name)) jsonErr(`Agent '${name}' already exists.`);
+  if (!fs.existsSync(BASE_DISK)) {
+    jsonErr("No base image found. Run 'open-computer base fetch' first.");
+  }
+
+  const dir = agentDir(name);
+  const index = nextIndex();
+  fs.mkdirSync(dir, { recursive: true });
+
+  const harness = opts.harness ?? 'pi';
+  if (!HARNESS_NAMES.includes(harness)) {
+    jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
+  }
+
+  // A thin overlay on the golden image: each agent carries only its delta.
+  if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) {
+    jsonErr('qemu-img create failed (overlay not created).');
+  }
+  createAgentKey(dir);
+
+  const agent = writeAgentJson(name, index, harness);
+  writeHarnessEnv(name, harness);
+  return agent;
+}
+
 export function registerAgentCommands(program: Command): void {
   program
     .command('create <name> [flags...]')
@@ -44,40 +81,15 @@ export function registerAgentCommands(program: Command): void {
     .option('--no-start', 'Create without starting')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
     .option('--graphics <mode>', 'gl | vnc | none', 'gl')
-    .option('--harness <name>', 'Main-session harness: pi | hermes | omarchy', 'pi')
+    .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'pi')
     .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string }) => {
-      if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-        jsonErr('Invalid name. Use alphanumeric, dash, underscore.');
-      }
-      if (agentExists(name)) jsonErr(`Agent '${name}' already exists.`);
-      if (!fs.existsSync(BASE_DISK)) {
-        jsonErr("No base image found. Run 'open-computer base fetch' first.");
-      }
-
-      const dir = agentDir(name);
-      const index = nextIndex();
-      fs.mkdirSync(dir, { recursive: true });
-
-      const harness = opts.harness ?? 'pi';
-      if (!HARNESS_NAMES.includes(harness)) {
-        jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
-        return;
-      }
-
-      // A thin overlay on the golden image: each agent carries only its delta.
-      if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) {
-        jsonErr('qemu-img create failed (overlay not created).');
-      }
-      createAgentKey(dir);
-
-      const agent = writeAgentJson(name, index, harness);
-      writeHarnessEnv(name, harness);
+      const agent = createAgent(name, opts);
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
 
       if (!opts.start) {
         if (isJsonMode()) {
-          jsonOk({ name, index, ssh_port, vnc_port, app_port, desktop_url: desktop, started: false });
+          jsonOk({ name, index: agent.index, ssh_port, vnc_port, app_port, desktop_url: desktop, started: false });
         } else {
           info(`Created agent '${name}':`);
           info(`  SSH:      ssh -i ${agentKeyPath(name)} -p ${ssh_port} ${VM_USER}@localhost`);
@@ -91,11 +103,46 @@ export function registerAgentCommands(program: Command): void {
       const started = execUpCommand(name, { dev: opts.dev ?? false, graphics: opts.graphics ?? 'gl' });
 
       if (isJsonMode()) {
-        jsonOk({ name, index, ssh_port, vnc_port, app_port, desktop_url: desktop, started });
+        jsonOk({ name, index: agent.index, ssh_port, vnc_port, app_port, desktop_url: desktop, started });
       } else {
         info(`Created agent '${name}':`);
         info(`  SSH:      ssh -i ${agentKeyPath(name)} -p ${ssh_port} ${VM_USER}@localhost`);
         info(`  Desktop:  ${desktop}`);
+      }
+    });
+
+  // The first run of this project is four commands, and a new user stops at the
+  // second one. This collapses it: create if nothing exists, start if stopped,
+  // print the URL and the one step that follows (Codex login, no API key).
+  program
+    .command('start [name]')
+    .description('Create an agent if there is none, start it, and print the desktop URL')
+    .option('--harness <name>', 'Harness for a newly created agent', 'codex')
+    .action((name: string | undefined, opts: { harness?: string }) => {
+      const existing = listAgents();
+      const target = name ?? existing[0] ?? 'agent';
+      const creating = !agentExists(target);
+      if (creating && existing.length > 0 && !name) {
+        jsonErr(`Agents exist (${existing.join(', ')}); pass a name: open-computer start ${existing[0]}`);
+      }
+      if (creating) createAgent(target, { start: false, harness: opts.harness ?? 'codex' });
+
+      const data = readAgentJson(target);
+      if (!isRunning(pidfilePath(target))) {
+        execUpCommand(target, { dev: false, graphics: 'gl' });
+      }
+
+      const desktop = `http://localhost:${data.app_port}`;
+      if (isJsonMode()) {
+        jsonOk({ name: target, created: creating, harness: data.harness ?? 'codex', desktop_url: desktop });
+        return;
+      }
+      if (creating) info(`Created agent '${target}' on the ${data.harness ?? 'codex'} harness.`);
+      info(`  SSH:      ssh -i ${agentKeyPath(target)} -p ${data.ssh_port} ${VM_USER}@localhost`);
+      info(`  Desktop:  ${desktop}`);
+      if ((data.harness ?? 'codex') === 'codex') {
+        info('  First run: open the desktop, Config → Log in to Codex, enter the code at');
+        info('             https://auth.openai.com/codex/device — no API key needed.');
       }
     });
 

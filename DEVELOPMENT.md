@@ -279,6 +279,25 @@ correct and does nothing.
 | `Permission denied (publickey)` right after create | first boot restarts sshd; the CLI now waits for a real session |
 | `virgl is not yet migratable` on `savevm` | expected: snapshot-to-disk is impossible with a GPU-backed desktop |
 
+## First run
+
+```bash
+git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
+bash scripts/bootstrap.sh          # host prereqs, npm install, build the CLI
+./open-computer build              # download, provision, bake, compact (~4 GB)
+./open-computer start              # create an agent if none, start it, print the URL
+```
+
+`start` exists because the four-step sequence is where a new user stops. It creates
+an agent on the `codex` harness by default — the one harness that needs no API key —
+then prints the desktop URL and the single step that follows: Config → **Log in to
+Codex**, enter the code at `https://auth.openai.com/codex/device`.
+
+The name in the browser tab and header is **Fauxmarchy**; the upstream names appear
+only where attribution belongs (README). AGPL-3.0 permits the rename; it does not
+permit dropping the license, the copyright notices, or — when the desktop is offered
+to other people over a network — withholding the corresponding source.
+
 ## Codex, on a ChatGPT login (no API billing)
 
 The chat box normally needs an API key, because pi and Hermes both authenticate

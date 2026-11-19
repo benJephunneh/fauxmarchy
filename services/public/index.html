@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Open Computer</title>
+  <title>Fauxmarchy</title>
 
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -127,6 +127,11 @@
     #config-panel button:hover { background: #1d4ed8; }
     #config-panel .config-status { font-size: 11px; color: #22c55e; margin-left: 4px; }
     #config-panel .config-status.warn { color: #f59e0b; }
+    /* Harness first, then the provider fields: the harness decides whether the
+       model settings below it are even used. */
+    #config-panel .cfg-divider { width: 1px; height: 18px; background: #2a2a2a; margin: 0 4px; }
+    #config-panel #provider-fields { display: contents; }
+    #config-panel #provider-fields.dimmed > * { opacity: 0.45; }
 
     /* ─── Main: VM left, Sidebar right ─── */
     #main-area {
@@ -474,7 +479,7 @@
 </head>
 <body>
   <header>
-    <h1 class="header-title"><img src="anythingllm-wordmark.png" alt="AnythingLLM"> / Open Computer</h1>
+    <h1 class="header-title">Fauxmarchy</h1>
     <div class="header-actions">
       <div class="status">
         <span class="status-dot" id="status-dot"></span>
@@ -495,6 +500,13 @@
   </header>
 
   <div id="config-panel">
+    <label>Harness:</label>
+    <select id="config-harness" style="width: 190px;"></select>
+    <span class="config-status" id="harness-status"></span>
+    <button id="btn-harness-login" style="display: none;">Log in to Codex</button>
+    <span id="codex-login-hint" style="font-size: 11px; color: #e0e0e0; font-family: monospace;"></span>
+    <span class="cfg-divider" aria-hidden="true"></span>
+    <span id="provider-fields">
     <label>API Key:</label>
     <input type="password" id="config-api-key" placeholder="sk-..." />
     <label>Model:</label>
@@ -509,13 +521,10 @@
       <input type="checkbox" id="config-parallel-tools" />
       Parallel tool calls
     </label>
-    <label>Harness:</label>
-    <select id="config-harness" style="width: 190px;"></select>
-    <span class="config-status" id="harness-status"></span>
-    <button id="btn-harness-login" style="display: none;">Log in to Codex</button>
-    <span id="codex-login-hint" style="font-size: 11px; color: #e0e0e0; font-family: monospace;"></span>
+    </span>
     <button id="btn-save-config">Save</button>
     <span class="config-status warn" id="config-status">not configured</span>
+    <span id="provider-note" style="display: none; font-size: 11px; color: #888;"></span>
   </div>
 
   <div id="main-area">
@@ -1723,6 +1732,18 @@
       // An API key is meaningless for a harness that logs in, so stop claiming the
       // chat box is "not configured" when it is ready to go.
       const apiStatus = document.getElementById('config-status');
+      const fields = document.getElementById('provider-fields');
+      const note = document.getElementById('provider-note');
+      const usesOwnLogin = !!(chosen && chosen.login === 'chatgpt');
+      if (usesOwnLogin) {
+        fields.classList.add('dimmed');
+        note.style.display = '';
+        note.textContent = 'Codex runs on its ChatGPT login; these provider fields belong to API harnesses.';
+      } else {
+        fields.classList.remove('dimmed');
+        note.style.display = 'none';
+        note.textContent = '';
+      }
       if (data.selected === 'codex' && chosen && chosen.state === 'ready') {
         apiStatus.textContent = 'not needed (ChatGPT login)';
         apiStatus.classList.remove('warn');
