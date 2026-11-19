@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="452" height="64" viewBox="0 0 452 64" role="img" aria-label="Fauxmarchy">
-  <!-- Placeholder wordmark. Replace this file with real artwork at the same
-       height (64px source, displayed at 32px) and nothing else has to change.
-       Transparent background, light ink: it sits on #1a1a1a. -->
-  <text x="4" y="48" font-family="Z003, 'URW Chancery L', cursive" font-style="italic"
-        font-size="54" fill="#ffffff">Faux</text>
-  <text x="132" y="46" font-family="'SF Mono', 'Fira Code', Consolas, monospace"
-        font-weight="700" font-size="30" letter-spacing="1" fill="#7aa2f7">marchy</text>
-</svg>

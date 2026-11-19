@@ -36,10 +36,10 @@
     header h1 img { height: 20px; }
     header h1 span { opacity: 0.4; font-weight: 400; margin: 0 2px; }
     /* The wordmark is one image so it can be drawn in any editor: replace
-       public/fauxmarchy-wordmark.svg with artwork of the same height (64px
-       source, shown at 32px) and nothing else needs to change. If the file is
+       public/fauxmarchy-wordmark.png with artwork of the same height (72px
+       source, shown at 36px) and nothing else needs to change. If the file is
        missing, the text fallback keeps the header from collapsing. */
-    header h1 .brand-mark { height: 32px; width: auto; display: block; }
+    header h1 .brand-mark { height: 36px; width: auto; display: block; }
     header h1 .brand-text {
       font-family: "Z003", "URW Chancery L", cursive;
       font-style: italic; font-size: 30px; line-height: 1;
@@ -489,7 +489,7 @@
 <body>
   <header>
     <h1 class="header-title" aria-label="Fauxmarchy">
-      <img class="brand-mark" src="fauxmarchy-wordmark.svg" alt="Fauxmarchy"
+      <img class="brand-mark" src="fauxmarchy-wordmark.png" alt="Fauxmarchy"
            onerror="var s=document.createElement('span');s.className='brand-text';s.textContent='Fauxmarchy';this.replaceWith(s);">
     </h1>
     <div class="header-actions">
