@@ -413,6 +413,33 @@ Two constraints the picker respects, both learned the hard way:
 Nothing is baked into the image: a new user gets the account default until they
 choose, which is the only default that survives a year.
 
+## Sessions are sessions
+
+One agent had one conversation, and it was whatever happened last. Sessions are
+now records: a name, a harness, a preview, and a **per-harness resume map**, in
+`~/.local/state/open-computer/sessions-<agent>.json`, with one transcript each.
+
+Three rules that are easy to get wrong and expensive to retrofit:
+
+- **The session owns the thread.** `resume.codex` belongs to the session record,
+  not to the workspace. Detaching a turn moves that id to the session it now
+  belongs to; the session you came from starts a fresh thread next turn. Two
+  sessions cannot share one thread — that interleaves two histories.
+- **Boot adopts nothing.** A restart yields a fresh unnamed session and leaves the
+  list intact. Auto-adopting is how "which conversation am I in?" became
+  unanswerable.
+- **A turn holds the desktop.** Only one turn runs at a time; a prompt typed in
+  another session while a detached turn works returns `202 queued` and starts when
+  that turn ends. Detaching keeps the work, it does not buy parallelism.
+
+`DELETE /api/v1/sessions/:id` really deletes: record, transcript, resume entry.
+What the agent built stays, and the confirm says so.
+
+Flushing the delta buffer belongs to this work: Codex answers "ok" with no terminal
+punctuation, and the hypervisor only flushed on `[.!?\n]` or `message_end`, which
+Codex never sends. One-word answers were invisible and absent from transcripts.
+`flushTextBuffer()` now runs at end-of-message and on process close.
+
 ## Harnesses (Omarchy's native wiring)
 
 Omarchy already wires two dozen agent CLIs, so the guest should use that wiring

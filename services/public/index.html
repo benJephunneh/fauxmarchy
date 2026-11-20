@@ -198,6 +198,44 @@
     .tab-panel.active { display: flex; }
 
     /* ─── Chat tab ─── */
+    #session-bar { display: none; align-items: center; gap: 6px; padding: 6px 8px;
+      border-bottom: 1px solid #2a2a2a; font-size: 12px; }
+    #session-bar.on { display: flex; }
+    #session-current { background: transparent; border: 1px solid #2a2a2a; color: #c0caf5;
+      font-size: 12px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
+      max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #session-current:hover { border-color: #7aa2f7; }
+    #session-new { background: transparent; border: 1px solid #2a2a2a; color: #9ece6a;
+      font-size: 13px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+    #session-badge { font-size: 10px; padding: 1px 6px; border-radius: 8px;
+      background: #2a2a2a; color: #e0af68; font-family: monospace; }
+    #session-badge:empty { display: none; }
+    #session-menu { display: none; position: absolute; z-index: 40; margin-top: 26px;
+      width: 340px; max-height: 60vh; overflow-y: auto; background: #1a1b26;
+      border: 1px solid #2a2a2a; border-radius: 6px; box-shadow: 0 8px 28px #000a; }
+    #session-menu.on { display: block; }
+    #session-list .row { display: flex; gap: 6px; align-items: baseline; padding: 7px 9px;
+      border-bottom: 1px solid #232433; cursor: pointer; }
+    #session-list .row:hover { background: #202132; }
+    #session-list .row.active { background: #232a44; }
+    #session-list .name { flex: 1; color: #c0caf5; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; }
+    #session-list .meta { color: #6b7089; font-size: 10px; font-family: monospace; }
+    #session-list .tag { font-size: 9px; color: #e0af68; font-family: monospace; }
+    #session-list .act { color: #6b7089; font-size: 11px; padding: 0 3px; cursor: pointer; }
+    #session-list .act:hover { color: #f7768e; }
+    #session-dialog { display: none; position: fixed; inset: 0; z-index: 60;
+      background: #0b0c14cc; align-items: center; justify-content: center; }
+    #session-dialog.on { display: flex; }
+    .sd-card { background: #1a1b26; border: 1px solid #2a2a2a; border-radius: 8px;
+      padding: 16px 18px; width: 420px; }
+    .sd-title { color: #c0caf5; font-size: 13px; margin-bottom: 6px; }
+    .sd-body { color: #9aa0b5; font-size: 12px; margin-bottom: 14px; }
+    .sd-actions { display: flex; flex-direction: column; gap: 6px; }
+    .sd-actions button { background: #202132; border: 1px solid #2a2a2a; color: #c0caf5;
+      padding: 7px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+    .sd-actions button:hover { border-color: #7aa2f7; }
+    .sd-actions .sd-quiet { color: #6b7089; }
     #chat-messages {
       flex: 1; overflow-y: auto; padding: 12px 14px; display: flex;
       flex-direction: column; gap: 6px;
@@ -574,7 +612,28 @@
       </div>
 
       <!-- Chat tab -->
-      <div class="tab-panel active" id="panel-chat">
+            <div class="tab-panel active" id="panel-chat">
+        <div id="session-bar">
+          <button id="session-current" title="Switch session">New conversation</button>
+          <span id="session-badge"></span>
+          <button id="session-new" title="New session">+</button>
+          <div id="session-menu">
+            <div id="session-list"></div>
+          </div>
+        </div>
+
+        <div id="session-dialog">
+          <div class="sd-card">
+            <div class="sd-title" id="sd-title">A turn is running.</div>
+            <div class="sd-body" id="sd-body"></div>
+            <div class="sd-actions">
+              <button id="sd-stop">Stop and switch</button>
+              <button id="sd-detach">Keep running, switch</button>
+              <button id="sd-cancel" class="sd-quiet">Cancel</button>
+            </div>
+          </div>
+        </div>
+
         <div id="chat-messages"></div>
 
         <div id="deliverables-panel">
@@ -1418,6 +1477,14 @@
         try {
           const msg = JSON.parse(event.data);
 
+          // A detached turn keeps emitting while you read another session. Those
+          // events belong to that session, not to the one on screen.
+          if (msg.session_id && currentSessionId && msg.session_id !== currentSessionId) {
+            if (msg.type === 'session_queued' || msg.type === 'agent_detached'
+                || msg.type === 'agent_done') refreshSessionsSoon();
+            return;
+          }
+
           if (msg.type === 'connected') {
             statusName = msg.name || 'agent';
             const statusLabel = msg.agent_status === 'running' ? 'Agent running'
@@ -2228,6 +2295,246 @@
     connectEvents();
     refreshDeliverables();
     loadConfig();
+
+    // ─── Sessions ────────────────────────────────────────────────────────────
+    // A session is a named conversation with its own harness thread. It is the
+    // thing you return to, so the UI's job is: show which one you are in, let you
+    // list and name them, and never switch silently while a turn is running.
+
+    let currentSessionId = null;
+    let sessionRows = [];
+    let pendingSwitchId = null;
+
+    const sessionBar = document.getElementById('session-bar');
+    const sessionCurrentBtn = document.getElementById('session-current');
+    const sessionBadge = document.getElementById('session-badge');
+    const sessionMenu = document.getElementById('session-menu');
+    const sessionListEl = document.getElementById('session-list');
+    const sessionDialog = document.getElementById('session-dialog');
+
+    function relTime(iso) {
+      if (!iso) return '';
+      const ms = Date.now() - new Date(iso).getTime();
+      const min = Math.round(ms / 60000);
+      if (min < 1) return 'now';
+      if (min < 60) return `${min}m`;
+      const hr = Math.round(min / 60);
+      if (hr < 24) return `${hr}h`;
+      return `${Math.round(hr / 24)}d`;
+    }
+
+    function statusTag(status) {
+      if (status === 'running') return 'running';
+      if (status === 'background') return 'background';
+      return '';
+    }
+
+    function updateSessionBar() {
+      sessionBar.classList.add('on');
+      const current = sessionRows.find((r) => r.id === currentSessionId);
+      const label = current ? (current.name || current.preview || 'Untitled session') : 'New conversation';
+      sessionCurrentBtn.textContent = label;
+      sessionCurrentBtn.title = current ? `${label}\n${current.messages} messages · ${current.harness || 'harness unset'}` : 'No session yet — the first message starts one';
+      sessionBadge.textContent = current ? statusTag(current.status) : '';
+    }
+
+    function renderSessionMenu() {
+      sessionListEl.innerHTML = '';
+      if (!sessionRows.length) {
+        sessionListEl.innerHTML = '<div class="row"><span class="name" style="color:#6b7089">No sessions yet</span></div>';
+        return;
+      }
+      for (const row of sessionRows) {
+        const el = document.createElement('div');
+        el.className = 'row' + (row.id === currentSessionId ? ' active' : '');
+        const name = row.name || row.preview || 'Untitled session';
+        el.innerHTML =
+          `<span class="name">${esc(name)}</span>` +
+          `<span class="tag">${esc(statusTag(row.status) || row.harness || '')}</span>` +
+          `<span class="meta">${row.messages || 0}·${relTime(row.updated_at)}</span>` +
+          `<span class="act" data-rename="${esc(row.id)}" title="Rename">✎</span>` +
+          `<span class="act" data-delete="${esc(row.id)}" title="Delete">✕</span>`;
+        el.addEventListener('click', (e) => {
+          const rename = e.target.getAttribute('data-rename');
+          const del = e.target.getAttribute('data-delete');
+          if (rename) { e.stopPropagation(); sessRename(rename); return; }
+          if (del) { e.stopPropagation(); sessDelete(del); return; }
+          sessSwitch(row.id);
+        });
+        sessionListEl.appendChild(el);
+      }
+    }
+
+    async function refreshSessions() {
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/sessions`);
+        if (!res.ok) return;
+        const data = await res.json();
+        sessionRows = data.sessions || [];
+        // The bar reflects what the server considers active, which is how a
+        // reloaded window learns where it left off.
+        const active = sessionRows.find((r) => r.active);
+        if (active) currentSessionId = active.id;
+        updateSessionBar();
+        renderSessionMenu();
+      } catch {}
+    }
+
+    let _refreshTimer = null;
+    function refreshSessionsSoon() {
+      clearTimeout(_refreshTimer);
+      _refreshTimer = setTimeout(refreshSessions, 400);
+    }
+
+    async function loadSessionTranscript(id) {
+      currentSessionId = id;
+      chatEl.innerHTML = '';
+      _breakBubbleMerge();
+      updateSessionBar();
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/sessions/${id}/messages`);
+        if (!res.ok) return;
+        const data = await res.json();
+        for (const m of (data.messages || [])) {
+          const ts = m.ts ? new Date(m.ts).toLocaleTimeString('en-US', { hour12: false }) : '';
+          addChatBubble(m.content, m.role || 'assistant', ts, m.ts ? new Date(m.ts).getTime() : undefined);
+        }
+      } catch {}
+    }
+
+    sessionCurrentBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sessionMenu.classList.toggle('on');
+      if (sessionMenu.classList.contains('on')) refreshSessions();
+    });
+    document.addEventListener('click', (e) => {
+      if (!sessionMenu.contains(e.target) && e.target !== sessionCurrentBtn) sessionMenu.classList.remove('on');
+    });
+
+    document.getElementById('session-new').addEventListener('click', () => sessNew());
+
+    async function sessNew() {
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/new-session`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        currentSessionId = data.session_id || null;
+        chatEl.innerHTML = '';
+        _breakBubbleMerge();
+        sessionMenu.classList.remove('on');
+        await refreshSessions();
+      } catch (err) { addLog(`New session failed: ${err.message}`, 'error'); }
+    }
+
+    function sessSwitch(id) {
+      if (id === currentSessionId) { sessionMenu.classList.remove('on'); return; }
+      activateSession(id);
+    }
+
+    async function activateSession(id, force) {
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/sessions/${id}/activate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(force ? { force: true } : {}),
+        });
+        if (res.status === 409) {
+          const data = await res.json();
+          if (data.busy) { showSwitchDialog(id, data.busy); return; }
+          addLog(`Could not switch: ${data.error}`, 'error');
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        sessionMenu.classList.remove('on');
+        await loadSessionTranscript(id);
+        refreshSessions();
+      } catch (err) { addLog(`Switch failed: ${err.message}`, 'error'); }
+    }
+
+    function showSwitchDialog(targetId, busy) {
+      pendingSwitchId = targetId;
+      const target = sessionRows.find((r) => r.id === targetId);
+      const running = sessionRows.find((r) => r.id === busy.session_id);
+      document.getElementById('sd-title').textContent = 'A turn is running.';
+      document.getElementById('sd-body').innerHTML =
+        `${esc(running?.name || running?.preview || busy.session_id)} is still working. ` +
+        `Switch to “${esc(target?.name || target?.preview || targetId)}”?<br><br>` +
+        `<span style="font-size:11px;color:#6b7089">Only one turn can drive this machine at a time. ` +
+        `Stopping discards nothing that was already written; keeping it running queues your next prompt.</span>`;
+      sessionDialog.classList.add('on');
+    }
+
+    document.getElementById('sd-cancel').addEventListener('click', () => {
+      pendingSwitchId = null;
+      sessionDialog.classList.remove('on');
+    });
+
+    document.getElementById('sd-stop').addEventListener('click', async () => {
+      const id = pendingSwitchId;
+      sessionDialog.classList.remove('on');
+      pendingSwitchId = null;
+      if (id) await activateSession(id, true);
+    });
+
+    document.getElementById('sd-detach').addEventListener('click', async () => {
+      const id = pendingSwitchId;
+      sessionDialog.classList.remove('on');
+      pendingSwitchId = null;
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/abort`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: 'detach' }),
+        });
+        if (!res.ok) {
+          const data = await res.json();
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+      } catch (err) { addLog(`Detach failed: ${err.message}`, 'error'); }
+      if (id) await activateSession(id, true);
+      refreshSessions();
+    });
+
+    async function sessRename(id) {
+      const row = sessionRows.find((r) => r.id === id);
+      const name = prompt('Session name', row?.name || '');
+      if (name === null) return;
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/sessions/${id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
+        await refreshSessions();
+      } catch (err) { addLog(`Rename failed: ${err.message}`, 'error'); }
+    }
+
+    async function sessDelete(id) {
+      const row = sessionRows.find((r) => r.id === id);
+      const label = row?.name || row?.preview || id;
+      const ok = confirm(
+        `Delete “${label}”?\n\n` +
+        `This removes the transcript and its harness thread from disk — that conversation cannot be ` +
+        `resumed. Anything the agent built (files, deliverables, the guest itself) stays.`,
+      );
+      if (!ok) return;
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/sessions/${id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (currentSessionId === id) { currentSessionId = null; chatEl.innerHTML = ''; }
+        await refreshSessions();
+      } catch (err) { addLog(`Delete failed: ${err.message}`, 'error'); }
+    }
+
+    // Reflect where we are as soon as the page has state to read.
+    setTimeout(() => { refreshSessions(); }, 300);
   </script>
 </body>
 </html>

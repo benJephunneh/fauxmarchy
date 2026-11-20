@@ -67,6 +67,18 @@ const EXTENSION_INFO_PATTERNS = [
 //   - User help requests from extensions (extension_ui_request)
 //   - Usage accounting (response)
 
+// A one-word answer ("ok") carries no terminal punctuation, so the delta buffer
+// would keep it forever and the turn would end with nothing on screen. Called at
+// end-of-message and again when the process closes.
+function flushTextBuffer() {
+  const pending = (workspace._textBuf || "").trim();
+  if (!pending) return;
+  workspace._textBuf = "";
+  broadcast({ type: "agent_delta", content: pending });
+  broadcast({ type: "chat_message", content: pending, role: "assistant" });
+  workspace.lastAgentText = pending;
+}
+
 function handleRpcEvent(line) {
   let event;
   try {
@@ -123,10 +135,7 @@ function handleRpcEvent(line) {
     }
 
     case "message_end": {
-      if (workspace._textBuf && workspace._textBuf.trim()) {
-        broadcast({ type: "agent_delta", content: workspace._textBuf.trim() });
-        workspace._textBuf = "";
-      }
+      flushTextBuffer();
       break;
     }
 
@@ -299,8 +308,16 @@ function handleRpcEvent(line) {
 // its context is prepended so the agent can continue the thread.
 
 function launchPiAgent(prompt) {
-  const sessionId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  // The session is the unit of conversation: it owns the harness thread, it is
+  // what the user named and can come back to, and it outlives both this turn and
+  // any restart. Everything below is keyed on it rather than on a per-prompt id.
+  const chatLog = require("./chat-log");
+  const sessionId = chatLog.ensureActive();
+  const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
   workspace.currentSessionId = sessionId;
+  workspace.turnSession = sessionId;
+  chatLog.setHarness(sessionId, harnessName);
+  chatLog.setStatus(sessionId, "running");
   broadcast({ type: "agent_log", content: "Starting Pi agent (RPC mode)..." });
 
   let effectivePrompt = prompt;
@@ -318,19 +335,25 @@ function launchPiAgent(prompt) {
     workspace.subagentContext = null;
   }
 
+  // Another session's detached turn holds the machine. Say so in the prompt: the
+  // agent must not drive the desktop underneath it, and a silent collision would
+  // look like an agent malfunction rather than a coordination problem.
+  const busy = chatLog.listSessions().find((s) => s.status === "background" && s.id !== sessionId);
+  if (busy) {
+    effectivePrompt =
+      `[This machine's desktop is in use by another session ("${busy.name || busy.id}"). ` +
+      `Do not use computer-use tools — no clicking, typing, screenshots or app control — ` +
+      `while it works. Answer, read files and plan instead; if the request needs the desktop, ` +
+      `say which session holds it and stop.]\n\n${effectivePrompt}`;
+  }
+
   try {
-    const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
-    // One-shot harnesses (codex, hermes) resume a harness-side thread. The key
-    // must outlive both the turn and the process: `sessionId` above is minted
-    // per prompt, and the chat-session id is reminted at every boot, so keying a
-    // resume on either guarantees the agent forgets everything between turns or
-    // restarts. The workspace id is stable until the user asks for a new
-    // session, which clears this entry explicitly.
     launchAgentProcess({
       label: harnessName,
       harnessName,
       sessionId,
-      resumeKey: workspace.id,
+      resumeId: chatLog.getResume(sessionId, harnessName),
+      onResume: (id) => chatLog.setResume(sessionId, harnessName, id),
       extensions: [
         "ask-user.ts",
         "save-deliverable.ts",
@@ -378,7 +401,25 @@ function launchPiAgent(prompt) {
           broadcast({ type: "agent_error", errorType: "silent_exit", content: errMsg });
         }
 
+        flushTextBuffer();
         broadcast({ type: "agent_done", code });
+        // A detached turn still owns its session: mark it idle so the badge
+        // clears, but only if it is still the session this turn belongs to.
+        chatLog.setStatus(sessionId, "idle");
+        workspace.turnSession = null;
+
+        // Prompts typed while a detached turn held the machine start now — but
+        // only into the session the user is actually looking at.
+        const queue = workspace.turnQueue || [];
+        const next = queue.shift();
+        if (next) {
+          if (chatLog.ensureActive() === next.sessionId) {
+            broadcast({ type: "session_queued", session_id: next.sessionId, ahead: 0, started: true });
+            setTimeout(() => launchPiAgent(next.prompt), 50);
+          } else {
+            queue.unshift(next);
+          }
+        }
         workspace.piProcess = null;
         workspace.piRpc = null;
         workspace.pendingHelp = null;

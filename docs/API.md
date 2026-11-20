@@ -65,15 +65,16 @@ selected harness needs a provider key and none is configured. A harness that
 authenticates by itself (Codex on a ChatGPT login) is exempt — see
 `requires_api_key` under `GET /api/v1/harness`.
 
-### `POST /api/v1/abort`
+### `POST /api/v1/abort` `{mode?}`
 
-Kills the running agent (`SIGKILL`), aborts subagent runs, cleans the desktop.
+`mode` is `kill` (default) or `detach`.
 
-```json
-{"status":"aborted"}
-```
+- `kill` — `SIGKILL` the agent, mark its session idle, abort subagent runs, clean
+  the desktop. `{"status":"aborted"}`
+- `detach` — leave the process running and mark its session `background`; the
+  desktop stays with it and prompts in other sessions queue. `{"status":"detached","session_id":"…"}`
 
-Returns `{"status":"no_agent_running"}` when there was nothing to stop.
+`{"status":"no_agent_running"}` when there was nothing to stop.
 
 ### `POST /api/v1/compact`
 
@@ -237,32 +238,59 @@ changes.
 
 ### `GET /api/v1/sessions?limit=50`
 
-Index of past chat sessions, newest first:
+The list, newest activity first. `status` is `idle`, `running` or `background`
+(a detached turn). `active` marks the session a new prompt belongs to.
 
 ```json
-{"sessions":[{"id":"545d84f5-…","agent":"agent","started_at":"2026-11-20T17:44:29.413Z",
-              "ended_at":"2026-11-20T17:45:20.972Z","messages":1,"active":false}]}
+{"sessions":[{"id":"545d84f5-…","name":"database-manager plugin",
+              "harness":"codex","started_at":"…","updated_at":"…",
+              "messages":14,"preview":"I'd like to create a plugin for…",
+              "status":"idle","active":true}]}
 ```
+
+`name` is the user's, or the first user message if they never named it. `preview`
+is the first ~120 characters of that message.
+
+### `POST /api/v1/sessions` `{name?}`
+
+Creates a session and makes it current.
+
+```json
+{"status":"ok","session":{"id":"…","name":null,"harness":null,"resume":{},"…"}}
+```
+
+`POST /api/v1/new-session` is an alias that the UI and older clients use; it also
+kills any running turn and returns `session_id`.
+
+### `POST /api/v1/sessions/:id/activate`
+
+Makes an existing session current. The next prompt resumes **its** harness thread.
+
+`409` while a turn runs in another session:
+
+```json
+{"error":"a turn is running in another session",
+ "busy":{"session_id":"…","name":"…"},"options":["stop","detach","cancel"]}
+```
+
+Send `{"force":true}` to mean *stop it and switch* (the turn is killed), or call
+`POST /api/v1/abort {"mode":"detach"}` first to keep it running and then activate.
+
+### `PATCH /api/v1/sessions/:id` `{name}` · `DELETE /api/v1/sessions/:id`
+
+Rename; and delete the record, the transcript and the resume entry **from disk**.
+The agent's work — files, deliverables, the guest — is untouched. `404` when the id
+is unknown, `409` while that session has a running turn.
 
 ### `GET /api/v1/sessions/current`
 
-```json
-{"session":{"id":"…","started_at":"…","messages":2}}
-```
-
-`{"session":null}` before the first message of a session. The id is reminted at
-every boot, which is why it is not used as a resume key.
+`{"session":{…}}`, or `{"session":null}` after a boot and before the first message:
+a restart deliberately does not adopt the previous conversation.
 
 ### `GET /api/v1/sessions/:id/messages`
 
-```json
-{"session_id":"…","messages":[{"ts":"…","role":"user","content":"…"}]}
-```
-
-Transcript only — user and assistant messages as logged. Tool calls and
-streamed deltas live in the event log, not here.
-
----
+The transcript as logged — user and assistant messages — with `ts`, `role`,
+`content`.
 
 ## Deliverables
 
@@ -308,9 +336,18 @@ The socket the UI lives on. Frames are JSON objects with a `type`:
 | `subagent_*` | run started, step done, output, tool, log, run done |
 | `llm_status` | provider reachability changes |
 | `chat_tool_hint` | a hint about a tool the agent could use |
+| `session_changed` | a new session was created |
+| `session_queued` | a prompt is waiting behind a detached turn (`ahead`, `started`) |
+| `agent_detached` | a turn was detached and continues in its own session |
 
-A client that only polls the REST endpoints will see no output at all; the
-conversation *is* the socket.
+Every event carries `session_id` while a turn is running, so a client showing one
+session can ignore another's detached turn. A client that only polls the REST
+endpoints will see no output at all; the conversation *is* the socket.
+
+### `POST /api/v1/prompt` while another session is detached
+
+Returns `202` and `{"status":"queued","ahead":1}` instead of injecting the prompt
+into the running turn — one turn drives the machine at a time.
 
 ### `GET /ws/upload`
 

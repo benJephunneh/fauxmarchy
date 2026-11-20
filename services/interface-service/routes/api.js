@@ -5,7 +5,7 @@ const { workspace, currentAgentStatus } = require("../workspace");
 const { broadcast } = require("../broadcast");
 const { clearPendingInterrupt } = require("../interrupt");
 const { runPromptPreflight } = require("../preflight");
-const { cleanupDesktop, sendRpcPrompt, forgetResume } = require("../pi/process");
+const { cleanupDesktop, sendRpcPrompt } = require("../pi/process");
 const { launchPiAgent, getTaskUsage } = require("../session/hypervisor");
 const { getProxyUsage, resetProxyUsage } = require("../llm-proxy");
 const {
@@ -18,8 +18,15 @@ const { launchDelegationPi } = require("../session/delegation");
 const { clearSubagentRun, abortSubagentRun } = require("../session/subagent-run");
 const { resolveBaseUrlForGuest } = require("../utils/env");
 const {
-  endSession,
+  startSession,
+  ensureActive,
+  activateSession,
   currentSession,
+  getSession,
+  endSession,
+  renameSession,
+  deleteSession,
+  setStatus,
   listSessions,
   getSessionMessages,
 } = require("../session/chat-log");
@@ -74,7 +81,28 @@ function registerApiRoutes(app) {
 
   // ── Abort ──────────────────────────────────────────────────────────────
 
-  app.post("/api/v1/abort", (_req, res) => {
+  app.post("/api/v1/abort", (req, res) => {
+    // Three choices, three meanings: kill the turn, let it keep running while the
+    // user moves on, or do nothing. `detach` leaves the process alive and marks
+    // its session background; the desktop stays with it, and new prompts queue.
+    const mode = (req.body && req.body.mode) || "kill";
+    if (mode === "detach") {
+      if (!workspace.piProcess) return res.json({ status: "no_agent_running" });
+      const id = workspace.turnSession;
+      if (id) setStatus(id, "background");
+      workspace.pendingHelp = null;
+      clearPendingPlan();
+      clearPendingInterrupt();
+      broadcast({
+        type: "agent_detached",
+        session_id: id,
+        content: "[session] Turn continues in the background",
+      });
+      return res.json({ status: "detached", session_id: id });
+    }
+    if (mode !== "kill") {
+      return res.status(400).json({ error: "mode must be kill or detach" });
+    }
     if (
       !workspace.piProcess &&
       !workspace.planningProcess &&
@@ -93,6 +121,8 @@ function registerApiRoutes(app) {
     workspace.pendingHelp = null;
     clearPendingPlan();
     clearPendingInterrupt();
+    if (workspace.turnSession) setStatus(workspace.turnSession, "idle");
+    workspace.turnSession = null;
     broadcast({ type: "agent_log", content: "[ABORTED] Agent killed by operator" });
     broadcast({ type: "agent_done", code: -1 });
     cleanupDesktop();
@@ -222,6 +252,72 @@ function registerApiRoutes(app) {
     res.json({ session_id: req.params.id, messages });
   });
 
+  // ── Session CRUD ───────────────────────────────────────────────────────
+  // A session is a named conversation you can come back to, with its own harness
+  // thread. Creating one does not auto-adopt anything at boot: the list is how
+  // you return to an old conversation.
+
+  app.post("/api/v1/sessions", (req, res) => {
+    const name = req.body && req.body.name ? String(req.body.name) : null;
+    const id = startSession({ name });
+    res.json({ status: "ok", session: getSession(id) });
+  });
+
+  app.post("/api/v1/sessions/:id/activate", (req, res) => {
+    const id = req.params.id;
+    const record = getSession(id);
+    if (!record) return res.status(404).json({ error: "session not found" });
+
+    // Switching while a turn runs is the user's call, but not a silent kill:
+    // the client asked for the dialog and sends `stop` or `detach` first. Here we
+    // only refuse, and say which session is holding the machine.
+    const runningElsewhere =
+      workspace.piProcess && workspace.turnSession && workspace.turnSession !== id;
+    if (runningElsewhere) {
+      if (!(req.body && req.body.force)) {
+        return res.status(409).json({
+          error: "a turn is running in another session",
+          busy: {
+            session_id: workspace.turnSession,
+            name: getSession(workspace.turnSession)?.name || null,
+          },
+          options: ["stop", "detach", "cancel"],
+        });
+      }
+      // `force` means stop: the client showed the dialog and chose to end the
+      // turn. Detaching goes through /api/v1/abort with mode=detach instead.
+      console.log(`[session] Switching sessions — killing the running turn`);
+      workspace.piProcess.kill("SIGKILL");
+      setStatus(workspace.turnSession, "idle");
+      workspace.piProcess = null;
+      workspace.piRpc = null;
+      workspace.turnSession = null;
+      workspace.pendingHelp = null;
+      clearPendingPlan();
+    }
+
+    activateSession(id);
+    res.json({ status: "ok", session: getSession(id) });
+  });
+
+  app.patch("/api/v1/sessions/:id", (req, res) => {
+    const name = req.body && req.body.name;
+    const record = renameSession(req.params.id, name);
+    if (!record) return res.status(404).json({ error: "session not found" });
+    res.json({ status: "ok", session: record });
+  });
+
+  app.delete("/api/v1/sessions/:id", (req, res) => {
+    const id = req.params.id;
+    if (workspace.piProcess && workspace.turnSession === id) {
+      return res.status(409).json({ error: "that session has a running turn; stop it first" });
+    }
+    if (!deleteSession(id)) return res.status(404).json({ error: "session not found" });
+    // Record, transcript and harness thread are gone from disk. Anything the
+    // agent built — files, deliverables, the guest — is untouched.
+    res.json({ status: "deleted", session_id: id });
+  });
+
   // ── Send prompt ────────────────────────────────────────────────────────
   // Routes incoming prompts to the right handler depending on session state:
   //   1. Pending help → send as help response to the requesting agent
@@ -267,6 +363,23 @@ function registerApiRoutes(app) {
     if (workspace.subagentRun) {
       clearSubagentRun();
       broadcast({ type: "agent_log", content: "[subagents] Cleared subagent run for new prompt" });
+    }
+
+    // A turn belongs to one session. If another session's turn is still running
+    // — detached — this prompt waits for it rather than being injected into it:
+    // two turns would share one desktop and one history.
+    const activeId = ensureActive();
+    if (workspace.piProcess && workspace.turnSession && workspace.turnSession !== activeId) {
+      workspace.turnQueue = workspace.turnQueue || [];
+      workspace.turnQueue.push({ prompt, sessionId: activeId });
+      broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
+      broadcast({
+        type: "session_queued",
+        session_id: activeId,
+        ahead: workspace.turnQueue.length,
+        content: `Queued behind the turn still running in ${workspace.turnSession}`,
+      });
+      return res.status(202).json({ status: "queued", session_id: activeId, ahead: workspace.turnQueue.length });
     }
 
     // Hypervisor is running — forward as a follow-up prompt.
@@ -373,9 +486,9 @@ function registerApiRoutes(app) {
 
   // ── New session ────────────────────────────────────────────────────────
 
-  app.post("/api/v1/new-session", (_req, res) => {
-    endSession();
-    forgetResume(workspace.id);
+  app.post("/api/v1/new-session", (req, res) => {
+    const name = req.body && req.body.name ? String(req.body.name) : null;
+    const sessionId = startSession({ name });
     clearSubagentRun();
     resetProxyUsage();
     broadcast({ type: "proxy_usage", inputTokens: 0, outputTokens: 0, calls: 0, reset: true });
@@ -394,8 +507,8 @@ function registerApiRoutes(app) {
     }
     clearPendingPlan();
     workspace.logBuffer = [];
-    broadcast({ type: "agent_log", content: "[session] New session started" });
-    res.json({ status: "ok" });
+    broadcast({ type: "session_changed", session_id: sessionId, name });
+    res.json({ status: "ok", session_id: sessionId });
   });
 
   // ── Help response ──────────────────────────────────────────────────────

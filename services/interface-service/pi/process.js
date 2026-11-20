@@ -308,51 +308,10 @@ function launchPiProcess({
 
 const harnesses = require("../harnesses");
 
-// Resume ids for one-shot harnesses, keyed by the conversation id.
-const resumeIds = new Map();
-// …and on disk, because a service restart (a deploy, a harness switch, a config
-// change) would otherwise wipe the conversation: the agent would greet a
-// follow-up as if it had never heard of it. Losing the map is exactly the bug
-// this fixes, so it must not be held only in memory.
-const RESUME_STORE = path.join(
-  process.env.HOME || "/home/agent",
-  ".local",
-  "state",
-  "open-computer",
-  "resume-ids.json",
-);
-
-function loadResumeIds() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(RESUME_STORE, "utf8"));
-    for (const [key, id] of Object.entries(raw)) resumeIds.set(key, id);
-  } catch {}
-}
-
-function rememberResume(key, id) {
-  if (!key || !id) return;
-  resumeIds.set(key, id);
-  try {
-    fs.mkdirSync(path.dirname(RESUME_STORE), { recursive: true });
-    const tmp = `${RESUME_STORE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(resumeIds)));
-    fs.renameSync(tmp, RESUME_STORE);
-  } catch (e) {
-    console.error(`[harness] could not persist resume ids: ${e.message}`);
-  }
-}
-
-loadResumeIds();
-
-// A new chat means a new thread: without this the harness would resume the
-// previous conversation and the user's "fresh" session would still remember.
-function forgetResume(key) {
-  if (!key || !resumeIds.has(key)) return;
-  resumeIds.delete(key);
-  try {
-    fs.writeFileSync(RESUME_STORE, JSON.stringify(Object.fromEntries(resumeIds)));
-  } catch {}
-}
+// The harness thread id for a session lives in that session's record on disk
+// (session/chat-log.js), not in a map keyed by the workspace. A record is the
+// unit the user names, lists and resumes, so it is the unit the thread belongs to.
+// `onResume` reports a newly learned id back to the session that owns the turn.
 
 // The last launch per session, so a follow-up turn can re-spawn with the same
 // callbacks and the harness's resumed context.
@@ -367,7 +326,8 @@ function launchAgentProcess(opts) {
 function launchOneShot(harness, {
   label,
   sessionId,
-  resumeKey,
+  resumeId: knownResumeId,
+  onResume,
   systemPrompt,
   prompt,
   model,
@@ -384,9 +344,7 @@ function launchOneShot(harness, {
   // knowable here, at launch — see harnesses/hermes.js.
   if (typeof harness.ensureTools === "function") harness.ensureTools();
 
-  // A resumed thread belongs to the conversation, not to one turn of it.
-  const threadKey = resumeKey || sessionId;
-  const resumeId = resumeIds.get(threadKey) || null;
+  const resumeId = knownResumeId || null;
   const { cmd, args, env } = harness.build({
     prompt,
     model: model || settings.OPENAI_MODEL,
@@ -402,7 +360,8 @@ function launchOneShot(harness, {
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  lastLaunch.set(sessionId, { harness, label, sessionId, resumeKey, systemPrompt, model, onEvent, onClose, onSpawn });
+  const launch = { harness, label, sessionId, resumeId, onResume, systemPrompt, model, onEvent, onClose, onSpawn };
+  lastLaunch.set(sessionId, launch);
   if (onSpawn) onSpawn(proc);
 
   let buf = "";
@@ -419,7 +378,10 @@ function launchOneShot(harness, {
       } catch {}
       if (parsed && typeof parsed === "object") {
         const rid = harness.resumeIdFrom ? harness.resumeIdFrom(parsed) : null;
-        if (rid) rememberResume(threadKey, rid);
+        if (rid) {
+          launch.resumeId = rid;
+          if (onResume) onResume(rid);
+        }
         const translated = harness.translate ? harness.translate(parsed) : null;
         if (translated) onEvent(JSON.stringify(translated), proc);
       } else if (harness.translateLine) {
@@ -435,7 +397,10 @@ function launchOneShot(harness, {
     console.error(`[${label}:err] ${text}`);
     // Hermes reports the session id on stderr as well as in the result record.
     const m = text.match(/session_id:\s*(\S+)/);
-    if (m) rememberResume(threadKey, m[1]);
+    if (m) {
+      launch.resumeId = m[1];
+      if (onResume) onResume(m[1]);
+    }
   });
 
   proc.on("close", (code) => {
@@ -466,6 +431,5 @@ module.exports = {
   launchPiProcess,
   launchAgentProcess,
   sendAgentPrompt,
-  forgetResume,
 };
 

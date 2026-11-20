@@ -39,12 +39,25 @@ console.error = (...args) => {
 function broadcast(message) {
   const msgObj =
     typeof message === "string" ? { type: "raw", content: message } : message;
+
+  // A detached turn keeps producing events while the user looks at another
+  // session. Tag every event with the session it belongs to so the UI can drop
+  // the ones it is not showing, and log chat messages to that session rather
+  // than to whichever one happens to be active.
+  if (workspace.turnSession && msgObj.session_id === undefined) {
+    msgObj.session_id = workspace.turnSession;
+  }
+
   const payload =
-    typeof message === "string" ? message : JSON.stringify(message);
+    typeof message === "string" ? message : JSON.stringify(msgObj);
 
   // Persist chat messages (user + assistant turns) to the session log.
   if (msgObj.type === "chat_message" && msgObj.role && msgObj.content) {
-    logChatMessage({ role: msgObj.role, content: msgObj.content });
+    logChatMessage({
+      role: msgObj.role,
+      content: msgObj.content,
+      sessionId: msgObj.session_id || workspace.turnSession || undefined,
+    });
   }
 
   // Transient events that update the UI in real-time but carry no useful
