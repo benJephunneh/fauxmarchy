@@ -17,6 +17,7 @@ const { registerLlmProxy } = require("./llm-proxy");
 const { registerApiRoutes } = require("./routes/api");
 const { registerDeliverableRoutes } = require("./routes/deliverables");
 const { registerHarnessRoutes } = require("./routes/harness");
+const harnesses = require("./harnesses");
 const { registerEventsWebSocket } = require("./websocket/events");
 const { registerUploadWebSocket } = require("./websocket/upload");
 const { startDeliverablesPoller } = require("./deliverables/poller");
@@ -115,7 +116,11 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`[open-computer] noVNC proxy: /desktop → localhost:6080`);
   console.log(`[open-computer] Extensions: ${path.join(SERVICE_ROOT, "extensions")}`);
 
-  if (!settings.OPENAI_API_KEY && !settings.OPENAI_BASE_URL) {
+  // Only warn when the harness actually needs a key. A Codex agent authenticates
+  // with a ChatGPT login, and telling everyone at boot that "prompts will fail" is
+  // the kind of warning that teaches people to ignore warnings.
+  const bootHarness = harnesses.get(harnesses.selected());
+  if (!settings.OPENAI_API_KEY && !settings.OPENAI_BASE_URL && bootHarness && bootHarness.requiresApiKey !== false) {
     console.warn(
       `[open-computer] WARNING: OPENAI_API_KEY not set — prompts will fail ` +
       `(or set OPENAI_BASE_URL for local providers)`,

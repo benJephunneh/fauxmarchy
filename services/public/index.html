@@ -1716,20 +1716,18 @@
       const status = document.getElementById('harness-status');
       const loginBtn = document.getElementById('btn-harness-login');
 
-      if (sel.options.length === 0) {
-        for (const h of data.harnesses) {
-          const opt = document.createElement('option');
-          opt.value = h.name;
-          sel.appendChild(opt);
-        }
-      }
+      // Rebuilt every call: the list is short, and rebuilding avoids a stale option
+      // surviving a harness that is gone, or a "loading…" placeholder outliving the
+      // data it stood in for.
+      sel.textContent = '';
       for (const h of data.harnesses) {
-        const opt = sel.querySelector(`option[value="${h.name}"]`);
-        if (!opt) continue;
+        const opt = document.createElement('option');
+        opt.value = h.name;
         const tag = h.state === 'ready' ? '' : ` — ${h.state}`;
         const ver = h.version ? ` ${String(h.version).replace(/^codex-cli\s*/, '')}` : '';
         opt.textContent = `${h.name}${ver}${tag}`;
         opt.disabled = !h.installed;
+        sel.appendChild(opt);
       }
       sel.value = data.selected;
 
@@ -1764,12 +1762,29 @@
       loginBtn.style.display = showLogin ? '' : 'none';
     }
 
-    async function loadHarnessStatus() {
+    async function loadHarnessStatus(attempt = 0) {
+      const sel = document.getElementById('config-harness');
+      const status = document.getElementById('harness-status');
+      // A blank select reads as "this build has no harnesses", which is the wrong
+      // conclusion to draw from a service that is merely restarting.
+      if (sel.options.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'loading…';
+        sel.appendChild(opt);
+      }
       try {
         const res = await fetch(`${apiBase()}/api/v1/harness`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         renderHarness(await res.json());
       } catch {
-        document.getElementById('harness-status').textContent = 'unavailable';
+        status.classList.add('warn');
+        if (attempt < 5) {
+          status.textContent = 'service starting…';
+          setTimeout(() => loadHarnessStatus(attempt + 1), 1500);
+        } else {
+          status.textContent = 'unavailable — reopen Config to retry';
+        }
       }
     }
 
