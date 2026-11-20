@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
-import { BASE_DISK, DISK_SIZE, VM_USER } from '../config.js';
+import { BASE_DISK, DISK_SIZE, VM_USER, ROOT } from '../config.js';
 import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
   updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath,
@@ -116,9 +116,10 @@ export function registerAgentCommands(program: Command): void {
   // print the URL and the one step that follows (Codex login, no API key).
   program
     .command('start [name]')
-    .description('Create an agent if there is none, start it, and print the desktop URL')
+    .description('Create an agent if there is none, start it, and open its window')
     .option('--harness <name>', 'Harness for a newly created agent', 'codex')
-    .action((name: string | undefined, opts: { harness?: string }) => {
+    .option('--no-window', 'Start the agent but do not open a window')
+    .action((name: string | undefined, opts: { harness?: string; window?: boolean }) => {
       const existing = listAgents();
       const target = name ?? existing[0] ?? 'agent';
       const creating = !agentExists(target);
@@ -134,12 +135,21 @@ export function registerAgentCommands(program: Command): void {
 
       const desktop = `http://localhost:${data.app_port}`;
       if (isJsonMode()) {
-        jsonOk({ name: target, created: creating, harness: data.harness ?? 'codex', desktop_url: desktop });
+        jsonOk({ name: target, created: creating, harness: data.harness ?? 'codex', desktop_url: desktop, window: opts.window !== false });
         return;
       }
       if (creating) info(`Created agent '${target}' on the ${data.harness ?? 'codex'} harness.`);
       info(`  SSH:      ssh -i ${agentKeyPath(target)} -p ${data.ssh_port} ${VM_USER}@localhost`);
       info(`  Desktop:  ${desktop}`);
+
+      // A window, not a tab. The script waits for the service before opening, so
+      // a cold boot does not produce a browser error page.
+      if (opts.window !== false) {
+        const launched = spawnSync(`${ROOT}/scripts/window.sh`, [target], { stdio: 'ignore' });
+        if (launched.status !== 0) {
+          info('  (no window opened — run scripts/window.sh yourself if you want one)');
+        }
+      }
       if ((data.harness ?? 'codex') === 'codex') {
         info('  First run: open the desktop, Config → Log in to Codex, enter the code at');
         info('             https://auth.openai.com/codex/device — no API key needed.');

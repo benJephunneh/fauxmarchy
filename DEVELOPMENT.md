@@ -290,8 +290,21 @@ bash scripts/bootstrap.sh          # host prereqs, npm install, build the CLI
 
 `start` exists because the four-step sequence is where a new user stops. It creates
 an agent on the `codex` harness by default — the one harness that needs no API key —
-then prints the desktop URL and the single step that follows: Config → **Log in to
-Codex**, enter the code at `https://auth.openai.com/codex/device`.
+then opens the desktop **in its own window** and prints the single step that follows:
+Config → **Log in to Codex**, enter the code at `https://auth.openai.com/codex/device`.
+
+The window is Chromium's app mode: no tabs, no address bar, a private profile under
+`~/.local/share/fauxmarchy/window-<agent>`, so it cannot see or disturb the browser
+you use for everything else. `--no-window` starts the agent without one, and
+`scripts/window.sh <agent>` opens it later; `scripts/window.sh --install` adds a
+launcher entry.
+
+Chromium's app mode names the window from the URL, not from `--class`, so a
+Hyprland rule must match `chrome-localhost__-Default`. `--window-size` is ignored
+too; size it with a window rule.
+
+The HTTP API those pieces use — and anything else you build — is documented in
+[`docs/API.md`](docs/API.md), with response shapes taken from a running agent.
 
 The name in the browser tab and header is **Fauxmarchy**; the upstream names appear
 only where attribution belongs (README). AGPL-3.0 permits the rename; it does not
