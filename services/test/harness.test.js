@@ -4,6 +4,7 @@ const assert = require("node:assert");
 const path = require("path");
 
 const hermes = require("../interface-service/harnesses/hermes");
+const codex = require("../interface-service/harnesses/codex");
 const omarchy = require("../interface-service/harnesses/omarchy");
 const pi = require("../interface-service/harnesses/pi");
 const registry = require("../interface-service/harnesses");
@@ -92,4 +93,28 @@ test("hermes instructions land in Omarchy's shared agent file", () => {
   } finally {
     process.env.HOME = oldHome;
   }
+});
+
+// Codex's argv is the one that changes shape between a fresh turn and a
+// resumed one. `codex exec resume` has its own option set: passing -C there
+// makes the CLI exit 2 with "unexpected argument '-C'", which reaches the user
+// as "Agent process exited with code 2 without producing output".
+test("codex argv: fresh turn takes -C and the standard service tier", () => {
+  const { cmd, args } = codex.build({ prompt: "hello" });
+  assert.equal(cmd, "codex");
+  assert.equal(args[0], "exec");
+  assert.ok(args.includes("-C"), "a fresh turn pins the working directory");
+  const i = args.indexOf("-c");
+  assert.ok(i > -1, "the tier is passed explicitly");
+  assert.equal(args[i + 1], 'service_tier="standard"');
+  assert.equal(args[args.length - 1], "hello");
+});
+
+test("codex argv: a resumed turn never passes -C", () => {
+  const { args } = codex.build({ prompt: "again", resumeId: "01a1fa06-5310-7de1-bc95-dd19ab8c94a8" });
+  assert.deepEqual(args.slice(0, 3), ["exec", "resume", "01a1fa06-5310-7de1-bc95-dd19ab8c94a8"]);
+  assert.ok(args.includes("-C") === false, "resume rejects -C and exits 2");
+  const i = args.indexOf("-c");
+  assert.equal(args[i + 1], 'service_tier="standard"');
+  assert.equal(args[args.length - 1], "again");
 });

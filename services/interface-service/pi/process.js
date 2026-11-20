@@ -15,7 +15,7 @@ const { resolveBaseUrlForGuest } = require("../utils/env");
 // Injected into every pi agent session.  Subagents get an abbreviated version
 // built in session/subagent-run.js via buildSubagentPrompt().
 
-const SYSTEM_PROMPT = `You are an autonomous AI agent running on an Omarchy Linux desktop (Hyprland on Wayland). Each user prompt is a standalone task; start fresh and work until the task is complete.
+const SYSTEM_PROMPT = `You are an autonomous AI agent running on an Omarchy Linux desktop (Hyprland on Wayland). The user talks to you in one continuing conversation, so earlier turns are in your context: treat a follow-up as continuing work unless the user clearly starts something new. Work until the task is complete.
 
 The user watches the desktop through a live stream. Use the provided tools to open browsers, inspect pages, control native apps, ask the user, and save deliverables. The tool descriptions are the source of truth for exact arguments and capabilities.
 
@@ -308,8 +308,52 @@ function launchPiProcess({
 
 const harnesses = require("../harnesses");
 
-// Resume ids for one-shot harnesses, keyed by our session id.
+// Resume ids for one-shot harnesses, keyed by the conversation id.
 const resumeIds = new Map();
+// …and on disk, because a service restart (a deploy, a harness switch, a config
+// change) would otherwise wipe the conversation: the agent would greet a
+// follow-up as if it had never heard of it. Losing the map is exactly the bug
+// this fixes, so it must not be held only in memory.
+const RESUME_STORE = path.join(
+  process.env.HOME || "/home/agent",
+  ".local",
+  "state",
+  "open-computer",
+  "resume-ids.json",
+);
+
+function loadResumeIds() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(RESUME_STORE, "utf8"));
+    for (const [key, id] of Object.entries(raw)) resumeIds.set(key, id);
+  } catch {}
+}
+
+function rememberResume(key, id) {
+  if (!key || !id) return;
+  resumeIds.set(key, id);
+  try {
+    fs.mkdirSync(path.dirname(RESUME_STORE), { recursive: true });
+    const tmp = `${RESUME_STORE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(resumeIds)));
+    fs.renameSync(tmp, RESUME_STORE);
+  } catch (e) {
+    console.error(`[harness] could not persist resume ids: ${e.message}`);
+  }
+}
+
+loadResumeIds();
+
+// A new chat means a new thread: without this the harness would resume the
+// previous conversation and the user's "fresh" session would still remember.
+function forgetResume(key) {
+  if (!key || !resumeIds.has(key)) return;
+  resumeIds.delete(key);
+  try {
+    fs.writeFileSync(RESUME_STORE, JSON.stringify(Object.fromEntries(resumeIds)));
+  } catch {}
+}
+
 // The last launch per session, so a follow-up turn can re-spawn with the same
 // callbacks and the harness's resumed context.
 const lastLaunch = new Map();
@@ -323,6 +367,7 @@ function launchAgentProcess(opts) {
 function launchOneShot(harness, {
   label,
   sessionId,
+  resumeKey,
   systemPrompt,
   prompt,
   model,
@@ -339,7 +384,9 @@ function launchOneShot(harness, {
   // knowable here, at launch — see harnesses/hermes.js.
   if (typeof harness.ensureTools === "function") harness.ensureTools();
 
-  const resumeId = resumeIds.get(sessionId) || null;
+  // A resumed thread belongs to the conversation, not to one turn of it.
+  const threadKey = resumeKey || sessionId;
+  const resumeId = resumeIds.get(threadKey) || null;
   const { cmd, args, env } = harness.build({
     prompt,
     model: model || settings.OPENAI_MODEL,
@@ -355,7 +402,7 @@ function launchOneShot(harness, {
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  lastLaunch.set(sessionId, { harness, label, sessionId, systemPrompt, model, onEvent, onClose, onSpawn });
+  lastLaunch.set(sessionId, { harness, label, sessionId, resumeKey, systemPrompt, model, onEvent, onClose, onSpawn });
   if (onSpawn) onSpawn(proc);
 
   let buf = "";
@@ -372,7 +419,7 @@ function launchOneShot(harness, {
       } catch {}
       if (parsed && typeof parsed === "object") {
         const rid = harness.resumeIdFrom ? harness.resumeIdFrom(parsed) : null;
-        if (rid) resumeIds.set(sessionId, rid);
+        if (rid) rememberResume(threadKey, rid);
         const translated = harness.translate ? harness.translate(parsed) : null;
         if (translated) onEvent(JSON.stringify(translated), proc);
       } else if (harness.translateLine) {
@@ -388,7 +435,7 @@ function launchOneShot(harness, {
     console.error(`[${label}:err] ${text}`);
     // Hermes reports the session id on stderr as well as in the result record.
     const m = text.match(/session_id:\s*(\S+)/);
-    if (m) resumeIds.set(sessionId, m[1]);
+    if (m) rememberResume(threadKey, m[1]);
   });
 
   proc.on("close", (code) => {
@@ -419,5 +466,6 @@ module.exports = {
   launchPiProcess,
   launchAgentProcess,
   sendAgentPrompt,
+  forgetResume,
 };
 

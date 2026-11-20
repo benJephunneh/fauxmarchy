@@ -5,7 +5,7 @@ const { workspace, currentAgentStatus } = require("../workspace");
 const { broadcast } = require("../broadcast");
 const { clearPendingInterrupt } = require("../interrupt");
 const { runPromptPreflight } = require("../preflight");
-const { cleanupDesktop, sendRpcPrompt } = require("../pi/process");
+const { cleanupDesktop, sendRpcPrompt, forgetResume } = require("../pi/process");
 const { launchPiAgent, getTaskUsage } = require("../session/hypervisor");
 const { getProxyUsage, resetProxyUsage } = require("../llm-proxy");
 const {
@@ -375,6 +375,7 @@ function registerApiRoutes(app) {
 
   app.post("/api/v1/new-session", (_req, res) => {
     endSession();
+    forgetResume(workspace.id);
     clearSubagentRun();
     resetProxyUsage();
     broadcast({ type: "proxy_usage", inputTokens: 0, outputTokens: 0, calls: 0, reset: true });

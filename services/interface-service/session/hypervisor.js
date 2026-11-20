@@ -320,10 +320,17 @@ function launchPiAgent(prompt) {
 
   try {
     const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
+    // One-shot harnesses (codex, hermes) resume a harness-side thread. The key
+    // must outlive both the turn and the process: `sessionId` above is minted
+    // per prompt, and the chat-session id is reminted at every boot, so keying a
+    // resume on either guarantees the agent forgets everything between turns or
+    // restarts. The workspace id is stable until the user asks for a new
+    // session, which clears this entry explicitly.
     launchAgentProcess({
       label: harnessName,
       harnessName,
       sessionId,
+      resumeKey: workspace.id,
       extensions: [
         "ask-user.ts",
         "save-deliverable.ts",

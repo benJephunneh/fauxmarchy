@@ -134,10 +134,21 @@ module.exports = {
     // account"). Codex picks from its own config and the account's entitlement,
     // which is the only combination that actually runs.
     const common = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"];
+    // Fast mode is the catalog's default tier on GPT-6 and Luna and bills at
+    // 2.5x on a ChatGPT login. Passing the tier here makes "standard" hold even
+    // if config.toml is rewritten or a user's file says otherwise; /fast in the
+    // TUI stays available for anyone who wants the speed.
+    common.push("-c", 'service_tier="standard"');
     const args = ["exec"];
-    if (resumeId) args.push("resume", resumeId);
-    args.push(...common);
-    args.push("-C", process.env.HOME || os.homedir());
+    if (resumeId) {
+      // `codex exec resume` has its own option set and rejects -C:
+      // "error: unexpected argument '-C' found". The child already runs with
+      // HOME as its cwd, so resume inherits the right directory either way.
+      args.push("resume", resumeId, ...common);
+    } else {
+      args.push(...common);
+      args.push("-C", process.env.HOME || os.homedir());
+    }
     args.push(prompt);
 
     // Codex reads OPENAI_* from the environment and switches to API-key auth when

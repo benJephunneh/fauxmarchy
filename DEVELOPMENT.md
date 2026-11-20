@@ -298,6 +298,38 @@ only where attribution belongs (README). AGPL-3.0 permits the rename; it does no
 permit dropping the license, the copyright notices, or — when the desktop is offered
 to other people over a network — withholding the corresponding source.
 
+## Conversation memory, one process per turn
+
+Codex and Hermes run one process per turn, so the conversation lives on their
+side as a thread id, and the service has to resume it. For a long time it did not,
+and the symptom was indistinguishable from a forgetful model: each turn started a
+fresh thread, so an agent would answer "Do you remember the e-mail address I just
+gave you?" with "I don't see an email address in this conversation."
+
+The cause was the resume key. `session/hypervisor.js` mints `task-<timestamp>-<rand>`
+per prompt and the resume map was keyed on that, so `codex exec resume` was never
+reached. Two further traps hid it:
+
+- The chat-session id is reminted at every boot, so keying on that only moves the
+  amnesia from every turn to every restart.
+- `codex exec resume` has its own option set and rejects `-C` with
+  `error: unexpected argument '-C' found`, which surfaces as "Agent process
+  exited with code 2 without producing output".
+
+What the code does now: the resume map is keyed on `workspace.id` (`ws_<agent>`),
+which outlives turns and restarts; it is persisted to
+`~/.local/state/open-computer/resume-ids.json`; `POST /api/v1/new-session` clears
+that entry so a new chat really starts a new thread; and `-C` is passed only on a
+fresh turn.
+
+Proving it needs both directions. Memory that appears is not evidence on its own —
+a passing test that would pass without the fix proves nothing:
+
+```text
+"Remember 57." → restart the service → "Which number?" → 57   (with fix)
+"Remember 41." → restart the service → "Which number?" → "I do not know"  (map cleared)
+```
+
 ## Codex, on a ChatGPT login (no API billing)
 
 The chat box normally needs an API key, because pi and Hermes both authenticate
@@ -333,6 +365,20 @@ Three details that are load-bearing, each found by watching it fail:
 
 Verified in a guest: `uname -r` executed through the chat box, and `app_windows`
 returned the live window list (`foot — omarchy@omarchy-test:~ at 206,104 820x544`).
+
+### Fast mode is off, deliberately
+
+Codex's catalog makes the `priority` ("Fast", 1.5x speed) service tier the
+default on GPT-6 and Luna, and on a ChatGPT login it bills at 2.5x the standard
+credit rate. A fresh install therefore starts on the expensive tier without being
+asked. The adapter passes `-c service_tier="standard"` on every turn, which beats
+whatever `config.toml` says, and provisioning also writes `service_tier =
+"standard"` so the file agrees. `/fast` in Codex's own TUI still works for anyone
+who wants the speed.
+
+The tier buys latency and never quality: same model, same weights, same reasoning
+effort. Verified by a one-word turn with `RUST_LOG=debug`, where the request
+carried `service_tier":"unset"`.
 
 ## Harnesses (Omarchy's native wiring)
 

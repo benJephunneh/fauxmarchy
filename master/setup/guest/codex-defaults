@@ -1,14 +1,16 @@
 #!/bin/bash
-# Give a Codex home a reasoning-effort default without waiting for Codex to write
-# one: a fresh guest has no config.toml at all, and the file Codex does write
-# defaults to xhigh (30-60 s before the first token).
+# Give a Codex home defaults without waiting for Codex to write them: a fresh
+# guest has no config.toml at all, and the file Codex does write defaults to
+# xhigh effort (30-60 s before the first token) and to the catalog's "Fast"
+# service tier, which bills at 2.5x on a ChatGPT login.
 #
-# Usage: codex-defaults [user-home] [effort]
-# Prints the resulting line so a caller can log what actually landed.
+# Usage: codex-defaults [user-home] [effort] [service-tier]
+# Prints the resulting lines so a caller can log what actually landed.
 set -eu
 
-HOME_DIR="${1:?usage: codex-defaults <user-home> [effort]}"
+HOME_DIR="${1:?usage: codex-defaults <user-home> [effort] [tier]}"
 EFFORT="${2:-medium}"
+TIER="${3:-standard}"
 CONFIG="$HOME_DIR/.codex/config.toml"
 
 mkdir -p "$HOME_DIR/.codex"
@@ -23,4 +25,10 @@ else
   sed -i "1i model_reasoning_effort = \"$EFFORT\"" "$CONFIG"
 fi
 
-grep '^model_reasoning_effort' "$CONFIG" | head -1
+if grep -q '^service_tier' "$CONFIG"; then
+  sed -i "s/^service_tier *=.*/service_tier = \"$TIER\"/" "$CONFIG"
+else
+  sed -i "1i service_tier = \"$TIER\"" "$CONFIG"
+fi
+
+grep -E '^(model_reasoning_effort|service_tier)' "$CONFIG"
