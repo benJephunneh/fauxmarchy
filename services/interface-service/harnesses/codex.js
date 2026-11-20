@@ -18,6 +18,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 
 const MCP_BUNDLE = "/opt/open-computer/mcp-server.cjs";
 const MCP_SERVER_NAME = "open-computer";
@@ -35,6 +36,91 @@ function instructionsPath() {
  */
 function codexInstructionsPath() {
   return path.join(process.env.HOME || os.homedir(), ".codex", "AGENTS.md");
+}
+
+// ─── Model settings ────────────────────────────────────────────────────────
+// Codex knows its own catalog (`codex debug models`) and its own config file.
+// Hardcoding model names in the app would rot — the catalog already carries
+// twelve slugs, several of which did not exist a version ago — so the config
+// panel reads the catalog from the installed binary and writes the choice into
+// the same config.toml Codex reads.
+
+function configPath() {
+  return path.join(process.env.HOME || os.homedir(), ".codex", "config.toml");
+}
+
+function readConfigText() {
+  try {
+    return fs.readFileSync(configPath(), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function readSettings() {
+  const text = readConfigText();
+  const pick = (key) => {
+    const m = text.match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, "m"));
+    return m ? m[1] : null;
+  };
+  return {
+    model: pick("model"),
+    effort: pick("model_reasoning_effort"),
+    service_tier: pick("service_tier"),
+    config_path: configPath(),
+  };
+}
+
+/** Top-level keys must precede tables, or Codex ignores them silently. */
+function setConfigKeys(pairs) {
+  const file = configPath();
+  let text = readConfigText();
+  for (const [key, value] of Object.entries(pairs)) {
+    if (value === null || value === undefined) continue;
+    const line = `${key} = ${JSON.stringify(String(value))}`;
+    const re = new RegExp(`^${key}\\s*=.*$`, "m");
+    if (re.test(text)) {
+      text = text.replace(re, line);
+      continue;
+    }
+    const table = text.search(/^\[/m);
+    text = table === -1
+      ? `${text.trimEnd()}\n${line}\n`
+      : `${text.slice(0, table)}${line}\n${text.slice(table)}`;
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  return readSettings();
+}
+
+/**
+ * The catalog, reduced to what a picker needs. `codex debug models` emits the
+ * full system prompt per model — ~93 KB — so nothing large is forwarded.
+ */
+function listModels() {
+  const r = spawnSync("codex", ["debug", "models"], {
+    encoding: "utf8",
+    timeout: 20000,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, HOME: process.env.HOME || os.homedir() },
+  });
+  if (r.status !== 0) {
+    return { ok: false, error: (r.stderr || r.stdout || "codex debug models failed").trim().slice(0, 300) };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(r.stdout);
+  } catch (err) {
+    return { ok: false, error: `could not parse the catalog: ${err.message}` };
+  }
+  const models = (parsed.models || []).map((m) => ({
+    slug: m.slug,
+    display_name: m.display_name || m.slug,
+    description: m.description || "",
+    default_effort: m.default_reasoning_level || null,
+    efforts: (m.supported_reasoning_levels || []).map((l) => l.effort),
+  }));
+  return { ok: true, models };
 }
 
 function writeInstructions(systemPrompt) {
@@ -122,6 +208,13 @@ module.exports = {
   // key before letting it run. This flag is what the prompt route consults.
   requiresApiKey: false,
   ensureTools,
+
+  // The config panel reads the catalog from `codex debug models` rather than a
+  // hardcoded list, so a model this build has never heard of still appears.
+  hasModelPicker: true,
+  listModels,
+  readSettings,
+  setConfigKeys,
 
   build({ prompt, resumeId }) {
     // --dangerously-bypass-approvals-and-sandbox because this guest *is* the

@@ -118,3 +118,40 @@ test("codex argv: a resumed turn never passes -C", () => {
   assert.equal(args[i + 1], 'service_tier="standard"');
   assert.equal(args[args.length - 1], "again");
 });
+
+// The config panel writes model and effort into Codex's own config.toml. Two
+// things bite here: a key written after a [table] header is silently ignored,
+// and an unrecognised key means the picker looks like it saved when it did not.
+test("codex config: model and effort land above tables and survive a reread", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const oldHome = process.env.HOME;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "oc-codex-cfg-"));
+  process.env.HOME = home;
+  try {
+    fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".codex", "config.toml"),
+      '[mcp_servers.open-computer]\ncommand = "node"\n',
+    );
+    const next = codex.setConfigKeys({ model: "gpt-6-luna", model_reasoning_effort: "medium" });
+    assert.equal(next.model, "gpt-6-luna");
+    assert.equal(next.effort, "medium");
+
+    const text = fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8");
+    const table = text.search(/^\[/m);
+    assert.ok(text.indexOf('model = "gpt-6-luna"') < table, "model went above the table");
+    assert.ok(text.indexOf('model_reasoning_effort = "medium"') < table, "effort went above the table");
+
+    // A later change replaces in place rather than appending a second key.
+    const after = codex.setConfigKeys({ model: "gpt-6.2-sol", model_reasoning_effort: "high" });
+    assert.equal(after.model, "gpt-6.2-sol");
+    assert.equal(after.effort, "high");
+    const reread = fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8");
+    assert.equal(reread.match(/^model = /gm).length, 1);
+    assert.equal(reread.match(/^model_reasoning_effort = /gm).length, 1);
+  } finally {
+    process.env.HOME = oldHome;
+  }
+});

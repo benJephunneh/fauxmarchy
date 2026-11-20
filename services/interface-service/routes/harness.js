@@ -187,6 +187,62 @@ function registerHarnessRoutes(app, { restart }) {
   app.get("/api/v1/harness/codex/login", (_req, res) => {
     res.json(codexLoginState());
   });
+
+  // ── Model and reasoning effort ───────────────────────────────────────────
+  // Only harnesses that own their configuration expose this. The catalog comes
+  // from the installed binary, not from this repo, so a model released after
+  // this build still shows up instead of being invisible until an update.
+
+  app.get("/api/v1/harness/model", (_req, res) => {
+    const name = harnesses.selected();
+    const adapter = harnesses.get(name);
+    if (!adapter || !adapter.hasModelPicker) {
+      return res.json({ harness: name, available: false });
+    }
+    const catalog = adapter.listModels();
+    const current = typeof adapter.readSettings === "function" ? adapter.readSettings() : null;
+    if (!catalog.ok) {
+      return res.json({ harness: name, available: true, models: [], error: catalog.error, current });
+    }
+    res.json({ harness: name, available: true, models: catalog.models, current });
+  });
+
+  app.post("/api/v1/harness/model", (req, res) => {
+    const name = harnesses.selected();
+    const adapter = harnesses.get(name);
+    if (!adapter || !adapter.hasModelPicker) {
+      return res.status(400).json({ error: `the ${name} harness has no model picker` });
+    }
+    const { model, effort } = req.body || {};
+    const catalog = adapter.listModels();
+    if (!catalog.ok) return res.status(500).json({ error: catalog.error });
+
+    const chosen = catalog.models.find((m) => m.slug === model);
+    if (!chosen) {
+      return res.status(400).json({
+        error: `unknown model '${model}' for this account`,
+        available: catalog.models.map((m) => m.slug),
+      });
+    }
+    const wanted = effort || chosen.default_effort || "medium";
+    if (!chosen.efforts.includes(wanted)) {
+      // Effort levels differ per model — "max" exists on the newest slugs and not
+      // on older ones — so this is checked against the chosen model's list.
+      return res.status(400).json({
+        error: `${wanted} is not a reasoning level for ${model}`,
+        available: chosen.efforts,
+      });
+    }
+
+    let next;
+    try {
+      next = adapter.setConfigKeys({ model, model_reasoning_effort: wanted });
+    } catch (err) {
+      return res.status(500).json({ error: `could not write ${adapter.readSettings?.().config_path || "config"}: ${err.message}` });
+    }
+    console.log(`[harness] ${name}: model=${next.model} effort=${next.effort} tier=${next.service_tier || "(default)"}`);
+    res.json({ status: "ok", current: next, applies: "the next turn" });
+  });
 }
 
 module.exports = { registerHarnessRoutes, describe, KNOWN };

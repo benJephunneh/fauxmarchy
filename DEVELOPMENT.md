@@ -393,6 +393,26 @@ The tier buys latency and never quality: same model, same weights, same reasonin
 effort. Verified by a one-word turn with `RUST_LOG=debug`, where the request
 carried `service_tier":"unset"`.
 
+### Model and effort, chosen in the panel
+
+Codex's model names are not ours to hardcode. The catalog already carries twelve
+slugs and gains new ones between releases, so the config panel reads
+`codex debug models` from the installed binary and offers what the account can
+actually use. Picking one writes `model` and `model_reasoning_effort` into that
+agent's `~/.codex/config.toml` and applies to the next turn.
+
+Two constraints the picker respects, both learned the hard way:
+
+- **Effort levels differ per model.** `ultra` exists on `gpt-6.2-sol` and not on
+  `gpt-6-luna`; choosing a model rebuilds the effort list rather than offering a
+  level the turn would reject.
+- **Top-level keys must precede tables.** A `model` line written after a
+  `[mcp_servers.open-computer]` header is silently ignored, which is why the
+  writer inserts above the first table and a regression test asserts the position.
+
+Nothing is baked into the image: a new user gets the account default until they
+choose, which is the only default that survives a year.
+
 ## Harnesses (Omarchy's native wiring)
 
 Omarchy already wires two dozen agent CLIs, so the guest should use that wiring

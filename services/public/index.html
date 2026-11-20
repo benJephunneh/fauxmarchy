@@ -518,6 +518,13 @@
     <button id="btn-harness-login" style="display: none;">Log in to Codex</button>
     <span id="codex-login-hint" style="font-size: 11px; color: #e0e0e0; font-family: monospace;"></span>
     <span class="cfg-divider" aria-hidden="true"></span>
+    <span id="model-block" style="display: none;">
+      <label>Model:</label>
+      <select id="config-codex-model" style="width: 200px; font-family: monospace; font-size: 12px;"></select>
+      <label>Effort:</label>
+      <select id="config-codex-effort" style="width: 100px; font-family: monospace; font-size: 12px;"></select>
+      <span class="config-status" id="codex-model-status"></span>
+    </span>
     <span id="provider-fields">
     <label>API Key:</label>
     <input type="password" id="config-api-key" placeholder="sk-..." />
@@ -1746,13 +1753,17 @@
       const note = document.getElementById('provider-note');
       const usesOwnLogin = !!(chosen && chosen.login === 'chatgpt');
       if (usesOwnLogin) {
+        fields.style.display = 'none';
         fields.classList.add('dimmed');
         note.style.display = '';
         note.textContent = 'Codex runs on its ChatGPT login; these provider fields belong to API harnesses.';
+        loadModelPicker();
       } else {
+        fields.style.display = '';
         fields.classList.remove('dimmed');
         note.style.display = 'none';
         note.textContent = '';
+        document.getElementById('model-block').style.display = 'none';
       }
       if (data.selected === 'codex' && chosen && chosen.state === 'ready') {
         apiStatus.textContent = 'not needed (ChatGPT login)';
@@ -1761,6 +1772,91 @@
       const showLogin = data.selected === 'codex' && codex && codex.installed && codex.state !== 'ready';
       loginBtn.style.display = showLogin ? '' : 'none';
     }
+
+    // The model list comes from the harness itself (`codex debug models`), so a
+    // model released after this build appears without a code change. Effort
+    // levels are per model: "max" exists on the newest slugs and not on older
+    // ones, so the effort list is rebuilt whenever the model changes.
+    let modelCatalog = [];
+
+    function renderEfforts(slug) {
+      const esel = document.getElementById('config-codex-effort');
+      const chosen = modelCatalog.find((m) => m.slug === slug);
+      esel.innerHTML = '';
+      for (const level of (chosen ? chosen.efforts : [])) {
+        const opt = document.createElement('option');
+        opt.value = level;
+        opt.textContent = level;
+        esel.appendChild(opt);
+      }
+    }
+
+    async function loadModelPicker() {
+      const block = document.getElementById('model-block');
+      const msel = document.getElementById('config-codex-model');
+      const esel = document.getElementById('config-codex-effort');
+      const status = document.getElementById('codex-model-status');
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/harness/model`);
+        const data = await res.json();
+        if (!data.available) { block.style.display = 'none'; return; }
+        modelCatalog = data.models || [];
+        msel.innerHTML = '';
+        if (!data.current || !data.current.model) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = '(account default)';
+          msel.appendChild(opt);
+        }
+        for (const m of modelCatalog) {
+          const opt = document.createElement('option');
+          opt.value = m.slug;
+          opt.textContent = m.display_name;
+          opt.title = m.description || '';
+          msel.appendChild(opt);
+        }
+        msel.value = data.current && data.current.model ? data.current.model : '';
+        renderEfforts(msel.value);
+        if (data.current && data.current.effort) esel.value = data.current.effort;
+        block.style.display = '';
+        status.classList.remove('warn');
+        status.textContent = data.error ? data.error : (msel.value ? '' : 'account default');
+      } catch {
+        block.style.display = 'none';
+      }
+    }
+
+    async function saveModelChoice() {
+      const msel = document.getElementById('config-codex-model');
+      const esel = document.getElementById('config-codex-effort');
+      const status = document.getElementById('codex-model-status');
+      if (!msel.value) {
+        status.classList.add('warn');
+        status.textContent = 'pick a model to pin one';
+        return;
+      }
+      status.classList.remove('warn');
+      status.textContent = 'saving…';
+      try {
+        const res = await fetch(`${apiBase()}/api/v1/harness/model`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: msel.value, effort: esel.value }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        status.textContent = `saved — ${data.current.model} · ${data.current.effort} (next turn)`;
+      } catch (err) {
+        status.classList.add('warn');
+        status.textContent = `could not save: ${err.message}`;
+      }
+    }
+
+    document.getElementById('config-codex-model').addEventListener('change', (e) => {
+      renderEfforts(e.target.value);
+      saveModelChoice();
+    });
+    document.getElementById('config-codex-effort').addEventListener('change', saveModelChoice);
 
     async function loadHarnessStatus(attempt = 0) {
       const sel = document.getElementById('config-harness');

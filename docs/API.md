@@ -192,7 +192,6 @@ the socket drops right after the response. `400` for an unknown or uninstalled
 harness.
 
 ### `POST /api/v1/harness/codex/login` · `GET /api/v1/harness/codex/login`
-
 `POST` starts a device-code login and returns `{"status":"started"}` (or
 `{"status":"ready"}` if already logged in). `GET` is the poll target:
 
@@ -203,6 +202,34 @@ harness.
 
 Poll until `ready` — the code appears a second or two after the POST, and the
 state flips once the user finishes in the browser. Codes expire.
+
+### `GET /api/v1/harness/model` · `POST /api/v1/harness/model`
+
+Only for a harness that owns its configuration (Codex today). The catalog is read
+from the installed binary — `codex debug models` — so a model released after this
+build still appears:
+
+```json
+{"harness":"codex","available":true,
+ "models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol",
+            "description":"…","default_effort":"medium",
+            "efforts":["low","medium","high","xhigh","max","ultra"]}],
+ "current":{"model":"gpt-6-luna","effort":"medium","service_tier":"standard",
+            "config_path":"/home/omarchy/.codex/config.toml"}}
+```
+
+`{"available":false}` for a harness without a picker. `current.model` is `null`
+when nothing is pinned and the account default applies.
+
+`POST {"model":"gpt-6-luna","effort":"medium"}` writes both keys into
+`~/.codex/config.toml` and returns `{"status":"ok","current":{…}}`. It applies to
+the **next turn** — the running turn keeps what it started with.
+
+Both fields are validated against the catalog: an unknown slug is a `400` with the
+list of usable slugs, and an effort the model does not offer is a `400` with that
+model's levels. The levels genuinely differ — `ultra` exists on `gpt-6.2-sol` and
+not on `gpt-6-luna` — so a picker must rebuild its effort list when the model
+changes.
 
 ---
 
