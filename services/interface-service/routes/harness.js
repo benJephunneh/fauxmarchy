@@ -137,8 +137,13 @@ function codexLoginState() {
 
 function registerHarnessRoutes(app, { restart }) {
   app.get("/api/v1/harness", (_req, res) => {
+    const selected = harnesses.selected();
+    const selectedAdapter = harnesses.get(selected);
     res.json({
-      selected: harnesses.selected(),
+      selected,
+      // Whether the chat needs a provider key at all. Codex logs in instead, and
+      // the UI must not nag for a key it will never use.
+      requires_api_key: !selectedAdapter || selectedAdapter.requiresApiKey !== false,
       available: harnesses.list ? harnesses.list() : KNOWN,
       harnesses: KNOWN.map(describe),
       mcp_bundle: fs.existsSync(MCP_BUNDLE),

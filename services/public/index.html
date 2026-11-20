@@ -1989,8 +1989,20 @@
         if (modelEl) modelEl.value = data.model;
         updateConfigStatus(data);
         if (!data.api_key_set && !data.base_url) {
-          document.getElementById('config-panel').classList.add('visible');
-          document.getElementById('btn-config').classList.add('active');
+          // A key being absent is only a problem for a harness that uses one. Codex
+          // logs in with a ChatGPT subscription, so auto-opening the panel there
+          // covered a working setup with fields it ignores — and opened it without
+          // ever loading the harness list, which is the empty dropdown.
+          let needsKey = true;
+          try {
+            const hr = await fetch(`${apiBase()}/api/v1/harness`);
+            needsKey = (await hr.json()).requires_api_key !== false;
+          } catch {}
+          if (needsKey) {
+            document.getElementById('config-panel').classList.add('visible');
+            document.getElementById('btn-config').classList.add('active');
+            loadHarnessStatus();
+          }
         }
       } catch {}
     }
