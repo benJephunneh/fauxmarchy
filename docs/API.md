@@ -351,7 +351,16 @@ into the running turn — one turn drives the machine at a time.
 
 ### `GET /ws/upload`
 
-Binary upload channel used by the UI for attachments.
+Binary upload channel used by the UI for attachments. Text frames carry control
+messages (`upload_start` with `filename`/`size`/`totalChunks`, then `upload_end`);
+binary frames are appended in order. Replies are `chunk_ack`, `upload_complete`
+(with the final `filename`) or `upload_error`.
+
+Files land in `$HOME/uploads` inside the guest — `~/uploads` to the agent — which
+is on the home volume, so uploads survive a rebake. The name is basenamed and
+reduced to `[A-Za-z0-9._-]`, and a name already in use becomes `name (2).ext`
+(compound suffixes such as `.tar.gz` stay whole) rather than overwriting: the
+`upload_complete` frame reports the name actually written.
 
 ### `GET /desktop/`
 

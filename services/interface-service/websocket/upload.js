@@ -4,6 +4,27 @@ const { broadcast } = require("../broadcast");
 
 const UPLOADS_DIR = path.join(process.env.HOME || "/home/agent", "uploads");
 
+// A tarball is the common upload here, and splitting "plugin.tar.gz" into
+// "plugin.tar" + ".gz" produces "plugin.tar (2).gz", which reads like a mistake.
+const COMPOUND_EXT = [".tar.gz", ".tar.zst", ".tar.bz2", ".tar.xz", ".tar.lz4"];
+
+/**
+ * Where a file of this name should land without destroying the one already
+ * there. Uploading `report.pdf` twice used to leave one file — the second — with
+ * no warning, so iterating on a document silently ate the version before it.
+ */
+function uniqueDestPath(dir, name) {
+  const lower = name.toLowerCase();
+  const compound = COMPOUND_EXT.find((ext) => lower.endsWith(ext));
+  const ext = compound || path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  let candidate = path.join(dir, name);
+  for (let n = 2; fs.existsSync(candidate); n++) {
+    candidate = path.join(dir, `${stem} (${n})${ext}`);
+  }
+  return candidate;
+}
+
 function registerUploadWebSocket(uploadWss) {
   uploadWss.on("connection", (ws) => {
     let currentUpload = null;
@@ -37,18 +58,20 @@ function registerUploadWebSocket(uploadWss) {
         const safeName = path
           .basename(msg.filename || "file")
           .replace(/[^a-zA-Z0-9._-]/g, "_");
-        const destPath = path.join(UPLOADS_DIR, safeName);
+        // The name the agent is told about is the name on disk, suffix included,
+        // so "the file I sent" and "the file you found" are the same string.
+        const destPath = uniqueDestPath(UPLOADS_DIR, safeName);
         try { fs.writeFileSync(destPath, ""); } catch {}
         currentUpload = {
           id: msg.id,
-          filename: safeName,
+          filename: path.basename(destPath),
           path: destPath,
           size: msg.size,
           totalChunks: msg.totalChunks,
           received: 0,
         };
         console.log(
-          `[upload] Starting: ${safeName} (${msg.size} bytes, ${msg.totalChunks} chunks)`,
+          `[upload] Starting: ${path.basename(destPath)} (${msg.size} bytes, ${msg.totalChunks} chunks)`,
         );
       } else if (msg.type === "upload_end") {
         if (currentUpload) {
@@ -75,4 +98,4 @@ function registerUploadWebSocket(uploadWss) {
   });
 }
 
-module.exports = { registerUploadWebSocket };
+module.exports = { registerUploadWebSocket, uniqueDestPath, UPLOADS_DIR };
