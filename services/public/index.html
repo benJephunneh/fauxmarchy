@@ -1506,6 +1506,10 @@
               } catch {}
             })();
             startUsagePolling();
+            // What you see after a refresh is the session on disk, not the
+            // in-memory event buffer: the buffer is capped and is cleared by a
+            // restart, and it carries whatever the process happened to emit.
+            setTimeout(hydrateActiveSession, 500);
             return;
           }
 
@@ -1551,6 +1555,10 @@
               addLog('--- live ---', 'info');
             }
             refreshDeliverables();
+            // The replay is the process's memory of this run; the session on disk
+            // is the record. After a refresh the record is what you should see, and
+            // it is also the only place an earlier conversation exists at all.
+            setTimeout(hydrateActiveSession, 300);
             return;
           }
 
@@ -2384,6 +2392,24 @@
     function refreshSessionsSoon() {
       clearTimeout(_refreshTimer);
       _refreshTimer = setTimeout(refreshSessions, 400);
+    }
+
+    async function hydrateActiveSession() {
+      await refreshSessions();
+      if (!currentSessionId) return;
+      const res = await fetch(`${apiBase()}/api/v1/sessions/${currentSessionId}/messages`).catch(() => null);
+      if (!res || !res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data || !(data.messages || []).length) return;
+      // Only replace what is on screen if the replay did not already show more.
+      const bubbles = chatEl.querySelectorAll('.chat-bubble').length;
+      if (bubbles >= data.messages.length) return;
+      chatEl.innerHTML = '';
+      _breakBubbleMerge();
+      for (const m of data.messages) {
+        const ts = m.ts ? new Date(m.ts).toLocaleTimeString('en-US', { hour12: false }) : '';
+        addChatBubble(m.content, m.role || 'assistant', ts, m.ts ? new Date(m.ts).getTime() : undefined);
+      }
     }
 
     async function loadSessionTranscript(id) {

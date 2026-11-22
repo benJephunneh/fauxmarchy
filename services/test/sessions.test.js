@@ -89,3 +89,20 @@ test("delete removes the record, the transcript and the resume entry", () => {
   assert.equal(chatLog.getResume(id, "codex"), null, "thread id is gone");
   assert.equal(chatLog.deleteSession(id), false, "deleting twice is not an error, but not a success");
 });
+
+test("a message outside a turn joins the last session instead of creating one", () => {
+  freshState();
+  const id = chatLog.startSession({ name: "idle nudge target" });
+  chatLog.logChatMessage({ role: "user", content: "real prompt", sessionId: id });
+
+  // A shutdown notice, an idle nudge, anything broadcast with no turn running:
+  // it must not mint a phantom conversation or steal the active pointer.
+  chatLog._resetForTests();
+  const before = chatLog.listSessions().length;
+  chatLog.logChatMessage({ role: "assistant", content: "shutting down" });
+
+  const sessions = chatLog.listSessions();
+  assert.equal(sessions.length, before, "no new session was created");
+  const record = sessions.find((s) => s.id === id);
+  assert.equal(record.messages, 2, "the message landed in the last session");
+});

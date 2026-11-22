@@ -1,6 +1,6 @@
 const { LOG_BUFFER_MAX, VM_LOG_BUFFER_MAX } = require("./config");
 const { workspace } = require("./workspace");
-const { logChatMessage } = require("./session/chat-log");
+const { logChatMessage, activeOrLast } = require("./session/chat-log");
 
 // Ring buffer of VM-level log lines (server stdout/stderr) replayed to new
 // WebSocket clients on connect.
@@ -56,7 +56,7 @@ function broadcast(message) {
     logChatMessage({
       role: msgObj.role,
       content: msgObj.content,
-      sessionId: msgObj.session_id || workspace.turnSession || undefined,
+      sessionId: msgObj.session_id || workspace.turnSession || activeOrLast()?.id || undefined,
     });
   }
 

@@ -145,6 +145,20 @@ function currentSession() {
   return { ...record, started_at: record.created_at };
 }
 
+/**
+ * Where to write a message that belongs to no running turn — an idle nudge, a
+ * shutdown notice. It goes to the session that was last active, and never creates
+ * one: only a turn or a deliberate "new session" mints a conversation.
+ */
+function activeOrLast() {
+  if (_activeId) {
+    const record = _load().sessions[_activeId];
+    if (record) return record;
+  }
+  const state = _load();
+  return state.active ? state.sessions[state.active] || null : null;
+}
+
 function getSession(id) {
   const record = _load().sessions[id];
   return record ? { ...record } : null;
@@ -218,7 +232,7 @@ function deleteSession(id) {
  * user is looking at a different one.
  */
 function logChatMessage({ role, content, sessionId }) {
-  const id = sessionId || ensureActive();
+  const id = sessionId || activeOrLast()?.id || ensureActive();
   const state = _load();
   const record = state.sessions[id];
   const text = String(content || "");
@@ -242,7 +256,9 @@ function logChatMessage({ role, content, sessionId }) {
 
 function listSessions(limit = 50) {
   const state = _load();
-  const active = _activeId || state.active;
+  // Only a session this process actually selected is "active". `state.active` is a
+  // note about the last session, not a claim about the current one.
+  const active = _activeId;
   return Object.values(state.sessions)
     .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
     .slice(0, limit)
@@ -336,6 +352,7 @@ function _resetForTests() {
 
 module.exports = {
   startSession,
+  activeOrLast,
   ensureActive,
   activateSession,
   currentSession,
