@@ -119,6 +119,19 @@ export function registerBuildCommand(program: Command): void {
         if (!mv.ok) jsonErr(`Could not install ${utilsDir}/${f}`);
       }
 
+      info('  Uploading oc-state...');
+      // The manifest tool ships with the image so a fresh agent can record state
+      // before anything else exists on it, and so the CLI, the service and the MCP
+      // tools all run one implementation.
+      const ocState = path.join(SERVICE_DIR, 'state', 'oc-state.js');
+      if (!fs.existsSync(ocState)) jsonErr(`oc-state missing: ${ocState}`);
+      scpTo(BASE_SSH_PORT, VM_USER, ocState, '/tmp/oc-state.js');
+      const instal = sshRun(
+        BASE_SSH_PORT, VM_USER,
+        'sudo install -m755 /tmp/oc-state.js /opt/open-computer/oc-state.js && sudo ln -sf /opt/open-computer/oc-state.js /usr/local/bin/oc-state',
+      );
+      if (!instal.ok) jsonErr('Could not install oc-state in the guest');
+
       info('  Uploading extensions...');
       for (const f of fs.readdirSync(path.join(SERVICE_DIR, 'extensions'))) {
         if (!f.endsWith('.ts')) continue;

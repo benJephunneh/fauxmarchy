@@ -413,6 +413,49 @@ Two constraints the picker respects, both learned the hard way:
 Nothing is baked into the image: a new user gets the account default until they
 choose, which is the only default that survives a year.
 
+## The state manifest
+
+A guest disk is a block diff against one base image: it cannot be paired with a
+different Omarchy, and it is gigabytes to copy. So what the machine *is supposed
+to be* is recorded as intent in a small journal instead, and a fresh machine can
+be converged to it later. `docs/design/state.md` is the design; this is what
+exists today.
+
+`oc-state` (in the guest at `/usr/local/bin/oc-state`, source
+`services/state/oc-state.js`) keeps three things in `~/.fauxmarchy/`:
+
+- `journal.jsonl` — append-only events, the truth. `{ts, writer, area, key,
+  value, why, verify, artifact}`; later events for an area/key win, all are kept.
+- `state.yaml` — the materialised view, generated for a human to read.
+- `baseline.json` — packages, enabled units, and hashes of `~/.config` as they
+  were when this machine was born.
+- `blobs/<sha256>` — anything that must travel as bytes, addressed by content.
+
+Rules the tool enforces rather than suggests:
+
+- **A `why` is required.** Without the rationale this is a diff, and a diff is
+  exactly what could not be carried across a version.
+- **Secrets are refused**, by key name and by value shape. An entry names the
+  credential (`codex_login: ChatGPT account`) and a restore re-obtains it by
+  logging in. A password in the journal is a password in every backup.
+- **Drift means "changed since the baseline", not "differs from the image".**
+  `oc-state check` compares the current inventory with the baseline, so a fresh
+  agent reports nothing even though the image installs hundreds of packages. A
+  different image id (a bake changed the system) retakes the baseline and
+  journals why, instead of reporting the whole image as unrecorded.
+- **Recording is two writers, one journal**: the agent through the `record_state`
+  MCP tool, the service through `POST /api/v1/state` (mail, model, plugin
+  toggles come from the UI, and the service is the only one that knows).
+
+The obligation lives in the shared system prompt, which the Codex harness writes
+into `~/.codex/AGENTS.md` — so it travels with the turn rather than depending on
+the agent remembering a file. `state_check` is the tool that distrusts all of
+that: it reports what changed and was not written down.
+
+What this does not do yet: converge a fresh machine (`import`), and export an
+archive. The home volume means the bytes usually survive a bake, so those are
+next rather than urgent.
+
 ## The home volume
 
 An agent has two disks. The system disk is a thin overlay on the golden image:

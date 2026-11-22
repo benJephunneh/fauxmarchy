@@ -1,0 +1,120 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const SCRIPT = path.join(__dirname, "..", "state", "oc-state.js");
+
+// PATH is emptied so pacman and systemctl are absent: the inventory is then
+// deterministic, and the tests describe the journal and the diff rather than the
+// host they happen to run on.
+function sandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-"));
+  fs.mkdirSync(path.join(dir, ".config", "app"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".config", "app", "conf.yml"), "a: 1\n");
+  const env = {
+    ...process.env,
+    HOME: dir,
+    FAUXMARCHY_STATE_DIR: path.join(dir, ".fauxmarchy"),
+    PATH: "/nonexistent",
+  };
+  const run = (args, opts = {}) => {
+    try {
+      const out = execFileSync(process.execPath, [SCRIPT, ...args], {
+        encoding: "utf8", env: { ...env, ...(opts.env || {}) },
+      });
+      return { code: 0, out };
+    } catch (err) {
+      return { code: err.status ?? 1, out: `${err.stdout || ""}${err.stderr || ""}` };
+    }
+  };
+  return { dir, env, run, stateDir: env.FAUXMARCHY_STATE_DIR };
+}
+
+test("state: a record without a why is refused", () => {
+  const s = sandbox();
+  const r = s.run(["record", "--area", "mail", "--key", "address", "--value", "a@b.to"]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /needs a why/);
+  assert.equal(fs.existsSync(path.join(s.stateDir, "journal.jsonl")), false);
+});
+
+test("state: a credential value is refused, and the refusal says what to do instead", () => {
+  const s = sandbox();
+  const r = s.run([
+    "record", "--area", "mail", "--key", "api_key", "--value", "am_1234567890abcdefghij",
+    "--why", "needed to read the inbox",
+  ]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /refusing to record this/);
+  assert.match(r.out, /Name the credential instead/);
+});
+
+test("state: recording writes the journal and a readable view", () => {
+  const s = sandbox();
+  const r = s.run([
+    "record", "--area", "model", "--key", "effort", "--value", "medium",
+    "--why", "chosen in the config panel to keep spend down",
+  ]);
+  assert.equal(r.code, 0, r.out);
+
+  const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8")
+    .trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(journal.length, 1);
+  assert.equal(journal[0].why, "chosen in the config panel to keep spend down");
+
+  const yaml = fs.readFileSync(path.join(s.stateDir, "state.yaml"), "utf8");
+  assert.match(yaml, /model:/);
+  assert.match(yaml, /value: "medium"/);
+});
+
+test("state: the later record for a key wins, and both stay in the journal", () => {
+  const s = sandbox();
+  const rec = (value) => s.run([
+    "record", "--area", "model", "--key", "effort", "--value", value, "--why", `moved to ${value}`,
+  ]);
+  rec("medium");
+  rec("high");
+
+  const view = JSON.parse(s.run(["show", "--json"]).out);
+  assert.equal(view.model.effort.value, "high");
+
+  const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8").trim().split("\n");
+  assert.equal(journal.length, 2, "history is kept, not overwritten");
+});
+
+test("state: check is clean against a fresh baseline, and sees a config change", () => {
+  const s = sandbox();
+  assert.match(s.run(["check"]).out, /no drift/);
+
+  fs.writeFileSync(path.join(s.dir, ".config", "app", "conf.yml"), "a: 2\n");
+  const r = s.run(["check"]);
+  assert.match(r.out, /1 change\(s\) since the baseline/);
+  assert.match(r.out, /\.config\/app\/conf\.yml/);
+});
+
+test("state: a baseline from a different image is retaken, not reported as drift", () => {
+  const s = sandbox();
+  fs.mkdirSync(s.stateDir, { recursive: true });
+  fs.writeFileSync(path.join(s.stateDir, "baseline.json"), JSON.stringify({
+    taken_at: "2026-01-01T00:00:00Z",
+    image: "omarchy-4.4.0-999-deadbeef",
+    packages: ["old-package"],
+    units: [],
+    config: {},
+  }));
+  fs.appendFileSync(path.join(s.stateDir, "journal.jsonl"), JSON.stringify({
+    ts: "2026-01-01T00:00:00Z", kind: "baseline", writer: "system",
+    area: "_baseline", key: "captured", value: "omarchy-4.4.0-999-deadbeef", why: "first run",
+  }) + "\n");
+
+  const r = s.run(["check"]);
+  assert.match(r.out, /no drift/, `stale baseline should be retaken, got: ${r.out}`);
+
+  const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8").trim().split("\n")
+    .map((l) => JSON.parse(l));
+  const retake = journal.filter((e) => e.kind === "baseline").pop();
+  assert.match(retake.why, /system image changed/);
+});

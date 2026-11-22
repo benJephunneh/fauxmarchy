@@ -362,6 +362,18 @@ reduced to `[A-Za-z0-9._-]`, and a name already in use becomes `name (2).ext`
 (compound suffixes such as `.tar.gz` stay whole) rather than overwriting: the
 `upload_complete` frame reports the name actually written.
 
+### `GET /api/v1/state`
+
+The state manifest. Returns `{state, drift, baseline}`: `state` is the
+materialised view (later event per area/key), `drift` is the difference between
+the current inventory and the baseline, `baseline` says when it was taken and
+which image it describes.
+
+`POST /api/v1/state` records an entry — `{area, key, value, why, verify?,
+artifact?}` — and returns `400` with the reason when `why` is missing or the value
+looks like a credential. `POST /api/v1/state/baseline` retakes the baseline
+(`{force: true}` to do it unconditionally).
+
 ### `GET /desktop/`
 
 The noVNC viewer for the guest's Wayland session (wayvnc). `GET /` on the same

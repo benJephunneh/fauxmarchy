@@ -24,6 +24,7 @@ import browserAgent from "../../extensions/browser-agent";
 import browserCdp from "../../extensions/browser-cdp";
 import visibleBash from "../../extensions/visible-bash";
 import desktopApps from "../../extensions/desktop-apps";
+import recordState from "../../extensions/record-state";
 
 type PiTool = {
   name: string;
@@ -62,6 +63,7 @@ for (const ext of [
   browserCdp,
   visibleBash,
   desktopApps,
+  recordState,
 ]) {
   if (typeof ext === "function") ext(shim);
 }

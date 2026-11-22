@@ -17,6 +17,8 @@ const { registerLlmProxy } = require("./llm-proxy");
 const { registerApiRoutes } = require("./routes/api");
 const { registerDeliverableRoutes } = require("./routes/deliverables");
 const { registerHarnessRoutes } = require("./routes/harness");
+const { registerStateRoutes } = require("./routes/state");
+const { ensureBaseline } = require("../state/oc-state");
 const harnesses = require("./harnesses");
 const { registerEventsWebSocket } = require("./websocket/events");
 const { registerUploadWebSocket } = require("./websocket/upload");
@@ -73,6 +75,7 @@ app.use("/desktop", desktopProxy);
 
 registerApiRoutes(app);
 registerDeliverableRoutes(app, { deliverablesDir: DELIVERABLES_DIR });
+registerStateRoutes(app);
 registerHarnessRoutes(app, {
   // The unit is Restart=always, so exiting is the restart: systemd brings the
   // service back and it re-reads agent.env, which is where a harness choice is
@@ -115,6 +118,16 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`[open-computer] Agent: ${settings.OPENAI_MODEL ? `${process.env.AGENT_NAME || "agent"} (model: ${settings.OPENAI_MODEL})` : process.env.AGENT_NAME || "agent"}`);
   console.log(`[open-computer] noVNC proxy: /desktop → localhost:6080`);
   console.log(`[open-computer] Extensions: ${path.join(SERVICE_ROOT, "extensions")}`);
+
+  // The baseline is what makes drift mean "changed since this machine was born"
+  // instead of "everything the image ships". Taken once, and retaken only when
+  // the system image underneath has changed.
+  try {
+    const { captured, stale } = ensureBaseline(false);
+    if (captured) console.log(`[open-computer] state baseline captured${stale ? " (image changed)" : ""}`);
+  } catch (err) {
+    console.error(`[open-computer] could not capture the state baseline: ${err.message}`);
+  }
 
   // Only warn when the harness actually needs a key. A Codex agent authenticates
   // with a ChatGPT login, and telling everyone at boot that "prompts will fail" is

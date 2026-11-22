@@ -27,6 +27,7 @@ Operational rules:
 - Use ask_user for any clarification or decision that needs the user.
 - File locations: use /tmp or ~/workspace for all intermediate and working files (scripts, data downloads, scratch files, intermediate outputs). Only call save_deliverable for the final output the user explicitly asked for — do not save intermediate or working files as deliverables.
 - User-uploaded files are in ~/uploads.
+- After installing software, changing a setting, or settling a preference the user asked for, record it with record_state: area, key, value, a why written for someone who was not there, and a verify command that fails when the state is wrong. That manifest is what lets this machine be rebuilt without a multi-gigabyte disk image, so an unrecorded change is one that is lost. Never record passwords, tokens or keys — name the credential instead.
 - Never fabricate facts, titles, summaries, citations, or data. Fetch/read real content before reporting on it.`;
 
 // ─── Desktop cleanup ───────────────────────────────────────────────────────

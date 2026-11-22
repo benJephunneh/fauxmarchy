@@ -1,6 +1,8 @@
 # Design: portable state without a multi-gigabyte archive
 
-Status: agreed 2026-11-22, before implementation. The question this answers: a
+Status: agreed 2026-11-22. First slice implemented the same day — `record_state`,
+baseline, `state check`, journal + materialised view, blobs by hash. Export and
+converge (`import`) are not built yet. The question this answers: a
 guest's disk is a block-level diff against one base image, so it cannot be paired
 with a different Omarchy and it is 5 GB to copy. Both of those are properties of
 *how* state is stored, not of the state itself.

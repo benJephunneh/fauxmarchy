@@ -568,6 +568,15 @@ else
   log "  WARNING: /tmp/guest-oc-home-init was not staged; /home will stay on the system disk"
 fi
 
+# ── 5d. The state manifest tool ───────────────────────────────────────────────
+# Installed by the bake's upload step rather than from provisioning files. Checked
+# here so a bake that forgot it is loud at build time, not at first tool use.
+if [ -x /usr/local/bin/oc-state ]; then
+  log "  state manifest: oc-state present"
+else
+  log "  WARNING: /usr/local/bin/oc-state missing; agents cannot record state"
+fi
+
 # ── 6. Tidy ──────────────────────────────────────────────────────────────────
 
 log "Cleaning package caches"
