@@ -538,6 +538,36 @@ systemctl try-restart wayvnc websockify open-computer memory-manager >/dev/null 
 # image and the guest silently had no desktop tools. Registration now happens
 # when a harness that needs it is actually launched.
 
+# ── 5c. The agent's own volume ───────────────────────────────────────────────
+# /home lives on a second disk so a rebake can replace the system underneath it
+# without taking the agent's logins and files. The mount has to happen before any
+# user session, or the session starts against the image's skeleton and the volume
+# appears afterwards with the wrong contents in view.
+if [ -f /tmp/guest-oc-home-init ]; then
+  install -m755 /tmp/guest-oc-home-init /usr/local/bin/oc-home-init
+  cat >/etc/systemd/system/oc-home.service <<'UNIT'
+[Unit]
+Description=Mount the agent's own home volume
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-user-sessions.service
+Requires=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/oc-home-init
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable oc-home.service >/dev/null 2>&1 || true
+  log "  home volume: oc-home.service installed (mounts /home by label oc-home)"
+else
+  log "  WARNING: /tmp/guest-oc-home-init was not staged; /home will stay on the system disk"
+fi
+
 # ── 6. Tidy ──────────────────────────────────────────────────────────────────
 
 log "Cleaning package caches"

@@ -20,6 +20,11 @@ export const SETUP_DIR = path.join(ROOT, 'master', 'setup');
 export const SERVICE_DIR = path.join(ROOT, 'services');
 
 export const BASE_DISK = path.join(BASE_DIR, 'base.qcow2');
+
+// The agent's own volume: /home lives here, so a rebake can replace the system
+// disk underneath it without taking the login or the files with it.
+export const HOME_DISK_SIZE = process.env.OPEN_COMPUTER_HOME_DISK_SIZE ?? '16G';
+export const HOME_DISK_LABEL = 'oc-home';
 /** Records what was downloaded: version, sha256, and the unpacked kernel files. */
 export const BASE_MANIFEST = path.join(BASE_DIR, 'base.json');
 

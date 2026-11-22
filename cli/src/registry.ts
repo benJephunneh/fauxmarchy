@@ -14,6 +14,11 @@ export interface AgentJson {
   vnc_port: number;
   app_port: number;
   disk: string;
+  /**
+   * The agent's own volume, mounted at /home inside the guest. Optional: agents
+   * created before the split have none, and their /home stays on the system disk.
+   */
+  home_disk?: string;
   /** Per-agent SSH private key, injected into the guest at boot. */
   ssh_key: string;
   created: string;
@@ -94,6 +99,8 @@ export function writeAgentJson(name: string, index: number, harness = 'pi'): Age
     vnc_port: 5900 + VNC_DISPLAY_BASE + index,
     app_port: APP_PORT_BASE + index,
     disk: path.join(dir, 'disk.qcow2'),
+    // Absent on agents created before the split; the up path tolerates that.
+    home_disk: path.join(dir, 'home.qcow2'),
     ssh_key: agentKeyPath(name),
     created: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
   };

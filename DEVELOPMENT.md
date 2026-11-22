@@ -413,6 +413,39 @@ Two constraints the picker respects, both learned the hard way:
 Nothing is baked into the image: a new user gets the account default until they
 choose, which is the only default that survives a year.
 
+## The home volume
+
+An agent has two disks. The system disk is a thin overlay on the golden image:
+`/usr`, `/etc`, `/var` — ours, rebuilt by every bake, version-locked. The home
+disk (`agents/<agent>/home.qcow2`, ext4, label `oc-home`) is mounted at `/home`
+and holds everything the agent authenticated into and everything it wrote.
+
+The point is what a rebake costs. Before the split, rebuilding the image threw
+away the whole guest, so a bake meant a Codex login and a reinstall. Now the
+system disk can be replaced underneath a volume that never moves.
+
+How it is wired, and why in this order:
+
+- `qemu-img create` makes a disk with no filesystem, and a guest that formats
+  "whatever second disk it finds" is a guest that can format the wrong thing. So
+  the volume is built on the host: sparse raw file → `mkfs.ext4 -F -L oc-home` →
+  `qemu-img convert` to qcow2 (`qemuImgCreateHome` in `cli/src/vm.ts`).
+- The guest finds the volume **by label**, never by device path, in
+  `/usr/local/bin/oc-home-init`, run by `oc-home.service` with
+  `Before=systemd-user-sessions.service`. Mounting after the session starts shows
+  the session an empty skeleton and then swaps the ground under it.
+- First use copies the existing `/home` onto the volume with
+  `rsync -aHAX --numeric-ids` and writes `.oc-home-ready`. That one branch covers
+  both cases: a fresh agent (the image's skeleton) and an existing agent being
+  migrated (its real files). A failed copy leaves `/home` on the system disk and
+  says so rather than half-swapping it.
+- No volume attached → the unit exits 0 and nothing changes. That is what the
+  base image does during a bake, and what every agent created before the split
+  does.
+
+`destroy` refuses to delete a volume silently: `--keep-home <path>` copies it
+out, `--force` deletes it, and neither is implied by "remove the disks".
+
 ## Sessions are sessions
 
 One agent had one conversation, and it was whatever happened last. Sessions are

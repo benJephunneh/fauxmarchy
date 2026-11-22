@@ -68,6 +68,8 @@ export type Graphics = 'gl' | 'vnc' | 'none';
 
 export interface QemuArgsOptions {
   disk: string;
+  /** The agent's own volume, mounted at /home inside the guest. */
+  homeDisk?: string;
   sshPort: number;
   pidFile: string;
   monitorSock: string;
@@ -127,7 +129,7 @@ export function kernelArgs(dir: string = UNPACKED_DIR): string[] {
 
 export function buildQemuArgs(opts: QemuArgsOptions): string[] {
   const {
-    disk, sshPort, pidFile, monitorSock, credential,
+    disk, homeDisk, sshPort, pidFile, monitorSock, credential,
     appPort, dev, graphics = 'gl', vncDisplay = 0, kernelDir,
   } = opts;
 
@@ -143,6 +145,14 @@ export function buildQemuArgs(opts: QemuArgsOptions): string[] {
     ...kernelArgs(kernelDir),
     '-drive', `file=${disk},format=qcow2,if=none,id=d0,discard=unmap,detect-zeroes=unmap`,
     '-device', 'virtio-blk-pci,drive=d0',
+    // Second disk: the user's own volume. Absent for agents created before the
+    // split, and for the base image itself.
+    ...(homeDisk
+      ? [
+          '-drive', `file=${homeDisk},format=qcow2,if=none,id=d1,discard=unmap,detect-zeroes=unmap`,
+          '-device', 'virtio-blk-pci,drive=d1',
+        ]
+      : []),
     '-smbios', `type=11,value=io.systemd.credential.binary:tmpfiles.extra=${credential}`,
     ...graphicsArgs(graphics, vncDisplay),
     ...inputDeviceArgs(),
@@ -207,6 +217,42 @@ export function startVm(opts: StartVmOptions): boolean {
 }
 
 // ── qemu-img wrappers ────────────────────────────────────────────────────────
+
+/**
+ * A blank home volume with a filesystem already on it.
+ *
+ * `qemu-img create` produces a disk with no filesystem, and the guest cannot
+ * format its own /home on first boot without either guessing (is this disk
+ * mine?) or running mkfs as root on a device it did not create. So the volume
+ * is built here: a sparse raw file, mkfs on it, then wrapped as qcow2. The label
+ * is how the guest recognises it — by name, never by device path.
+ */
+export function qemuImgCreateHome(file: string, size: string, label = 'oc-home'): boolean {
+  const raw = `${file}.raw`;
+  try { fs.unlinkSync(raw); } catch {}
+  try { fs.unlinkSync(file); } catch {}
+
+  const created = spawnSync('qemu-img', ['create', '-f', 'raw', raw, size], { encoding: 'utf8' });
+  if (created.status !== 0) {
+    console.error(created.stderr || 'qemu-img create (raw) failed');
+    return false;
+  }
+  // -F forces mkfs onto a regular file; without it mke2fs refuses, because the
+  // target is not a block device and it assumes a typo.
+  const mkfs = spawnSync('mkfs.ext4', ['-q', '-F', '-L', label, raw], { encoding: 'utf8' });
+  if (mkfs.status !== 0) {
+    console.error(mkfs.stderr || 'mkfs.ext4 failed');
+    try { fs.unlinkSync(raw); } catch {}
+    return false;
+  }
+  const conv = spawnSync('qemu-img', ['convert', '-f', 'raw', '-O', 'qcow2', raw, file], { encoding: 'utf8' });
+  try { fs.unlinkSync(raw); } catch {}
+  if (conv.status !== 0) {
+    console.error(conv.stderr || 'qemu-img convert failed');
+    return false;
+  }
+  return true;
+}
 
 export function qemuImgCreate(file: string, backingFile: string, size: string): boolean {
   const result = spawnSync(resolveQemuImgBinary(), [

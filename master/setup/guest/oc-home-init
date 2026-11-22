@@ -1,0 +1,69 @@
+#!/bin/sh
+# Mount the agent's own volume at /home.
+#
+# The system disk is rebuilt by a rebake; this volume is not. Everything the agent
+# authenticated into and everything it wrote lives here, so a rebake costs a boot
+# rather than a login. The volume is found by filesystem label — never by device
+# path, which depends on probe order — and an agent with no volume attached simply
+# keeps /home on the system disk, which is what the base image and every agent
+# created before the split do.
+#
+# The image's fstab already mounts a btrfs subvolume at /home, so "is /home a
+# mount point?" is always true and says nothing useful. What matters is what it is
+# mounted *from*: if the source is not our volume, /home has to be moved onto it.
+set -eu
+
+DEV=/dev/disk/by-label/oc-home
+TARGET=/home
+TMP=/mnt/oc-home
+
+log() { echo "oc-home: $*"; }
+
+if [ ! -e "$DEV" ]; then
+  log "no home volume attached; /home stays on the system disk"
+  exit 0
+fi
+
+current="$(findmnt -no SOURCE "$TARGET" 2>/dev/null || true)"
+if [ -n "$current" ] && [ "$(readlink -f "$current")" = "$(readlink -f "$DEV")" ]; then
+  log "$TARGET is already on the home volume"
+  exit 0
+fi
+
+mkdir -p "$TMP"
+if ! mount -o noatime "$DEV" "$TMP"; then
+  log "could not mount $DEV at $TMP; /home stays on the system disk"
+  exit 1
+fi
+
+if [ ! -e "$TMP/.oc-home-ready" ]; then
+  # First use of this volume: carry over whatever /home already holds. On a fresh
+  # agent that is the image's skeleton; on an existing one it is the user's files.
+  log "first use: copying /home onto the volume"
+  if ! rsync -aHAX --numeric-ids "$TARGET"/ "$TMP"/; then
+    # Do not mark it ready and do not swap the mount: a half-copied volume that
+    # becomes /home is worse than leaving /home on the system disk and saying so.
+    log "copy failed; leaving /home on the system disk (volume holds a partial copy)"
+    umount "$TMP" || true
+    exit 1
+  fi
+  date -u +%FT%TZ > "$TMP/.oc-home-ready"
+fi
+
+umount "$TMP"
+
+# Nothing is using /home yet — this runs before systemd-user-sessions — so the
+# image's subvolume mount can be dropped and the volume put in its place.
+if ! umount "$TARGET"; then
+  log "could not unmount $TARGET; /home stays on the system disk"
+  exit 1
+fi
+
+if ! mount -o noatime "$DEV" "$TARGET"; then
+  # Put a /home back rather than leaving the guest without one.
+  log "could not mount the volume at $TARGET; restoring a /home from the system disk"
+  mount "$TARGET" || true
+  exit 1
+fi
+
+log "home volume mounted at $TARGET"

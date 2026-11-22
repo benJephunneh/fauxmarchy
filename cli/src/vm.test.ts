@@ -98,3 +98,24 @@ test('buildQemuArgs: dev mode mounts services/ over 9p', () => {
   });
   assert.ok(args.join(' ').includes('mount_tag=open_computer_service'));
 });
+
+// The home volume is the difference between a rebake costing a boot and a rebake
+// costing a login, so it has to be attached — and an agent created before the
+// split must still boot without one.
+test('qemu args: the home volume is a second disk, attached only when present', () => {
+  const base = {
+    disk: '/tmp/disk.qcow2',
+    sshPort: 2222,
+    pidFile: '/tmp/qemu.pid',
+    monitorSock: '/tmp/mon.sock',
+    credential: 'AAAA',
+    graphics: 'none' as const,
+    kernelDir: kernelFixture(),
+  };
+  const without = buildQemuArgs(base).join(' ');
+  assert.ok(!without.includes('id=d1'), 'no second disk when there is no home volume');
+
+  const withHome = buildQemuArgs({ ...base, homeDisk: '/tmp/home.qcow2' }).join(' ');
+  assert.match(withHome, /file=\/tmp\/home\.qcow2/);
+  assert.match(withHome, /virtio-blk-pci,drive=d1/);
+});

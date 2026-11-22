@@ -1,12 +1,13 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
-import { BASE_DISK, DISK_SIZE, VM_USER, ROOT } from '../config.js';
+import { BASE_DISK, DISK_SIZE, HOME_DISK_SIZE, VM_USER, ROOT } from '../config.js';
 import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
   updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath,
 } from '../registry.js';
-import { isRunning, readPid, killPid, qemuImgCreate, removeMonitorSock } from '../vm.js';
+import { isRunning, readPid, killPid, qemuImgCreate, qemuImgCreateHome, removeMonitorSock } from '../vm.js';
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand } from './control.js';
@@ -42,6 +43,8 @@ interface CreateOptions {
   dev?: boolean;
   graphics?: 'gl' | 'vnc' | 'none';
   harness?: string;
+  /** An existing home volume to reuse: the system disk can be rebuilt under it. */
+  home?: string;
 }
 
 /** Create an agent's overlay, key and record. Shared by `create` and `start`. */
@@ -67,6 +70,19 @@ function createAgent(name: string, opts: CreateOptions) {
   if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) {
     jsonErr('qemu-img create failed (overlay not created).');
   }
+  // The user's own volume. Reusing one is how a rebuilt system disk keeps the
+  // login, the workspace and the plugin: the blocks that belong to the system
+  // never touch this file.
+  const homeDisk = `${dir}/home.qcow2`;
+  if (opts.home) {
+    if (!fs.existsSync(opts.home)) jsonErr(`Home volume not found: ${opts.home}`);
+    fs.copyFileSync(opts.home, homeDisk);
+  } else if (!fs.existsSync(homeDisk)) {
+    if (!qemuImgCreateHome(homeDisk, HOME_DISK_SIZE)) {
+      jsonErr('Could not create the home volume (qemu-img/mkfs failed).');
+    }
+  }
+
   createAgentKey(dir);
 
   const agent = writeAgentJson(name, index, harness);
@@ -82,7 +98,8 @@ export function registerAgentCommands(program: Command): void {
     .option('--dev', 'Mount services/ via 9p (dev mode)')
     .option('--graphics <mode>', 'gl | vnc | none', 'gl')
     .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'pi')
-    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string }) => {
+    .option('--home <path>', 'Reuse an existing home volume (keeps logins and files across a rebuild)')
+    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string; home?: string }) => {
       const agent = createAgent(name, opts);
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
@@ -158,9 +175,29 @@ export function registerAgentCommands(program: Command): void {
 
   program
     .command('destroy <name>')
-    .description('Delete an agent and its disk')
-    .action((name: string) => {
+    .description('Delete an agent and its disks')
+    .option('--keep-home <path>', "Move the agent's home volume there instead of deleting it")
+    .option('--force', 'Delete the home volume too (logins, files, plugin state)')
+    .action((name: string, opts: { keepHome?: string; force?: boolean }) => {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+
+      // The home volume is the only copy of what the agent authenticated into
+      // and wrote. Deleting it by accident costs a login and every file, so it
+      // takes an explicit choice rather than sharing a flag with "remove disk".
+      const home = `${agentDir(name)}/home.qcow2`;
+      if (fs.existsSync(home)) {
+        if (opts.keepHome) {
+          fs.mkdirSync(path.dirname(opts.keepHome), { recursive: true });
+          fs.copyFileSync(home, opts.keepHome);
+          if (!isJsonMode()) info(`Home volume kept at ${opts.keepHome}`);
+        } else if (!opts.force) {
+          jsonErr(
+            `Agent '${name}' has a home volume — its logins, files and plugin state live there.\n` +
+            `Keep it:    open-computer destroy ${name} --keep-home ./${name}-home.qcow2\n` +
+            `Delete it:  open-computer destroy ${name} --force`,
+          );
+        }
+      }
 
       const pf = pidfilePath(name);
       if (isRunning(pf)) {

@@ -44,6 +44,9 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
 
   const agent = readAgentJson(name);
   const { disk, ssh_port, vnc_display, app_port } = agent;
+  // Agents created before the split have no home volume; attaching nothing is
+  // correct for them, and their /home stays on the system disk.
+  const homeDisk = agent.home_disk && fs.existsSync(agent.home_disk) ? agent.home_disk : undefined;
   const graphics: Graphics = opts.graphics ?? 'gl';
 
   if (graphics === 'gl' && !renderNodeAvailable()) {
@@ -57,6 +60,7 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
   const pubkey = fs.readFileSync(`${agentKeyPath(name)}.pub`, 'utf8');
   const ok = startVm({
     disk,
+    homeDisk,
     sshPort: ssh_port,
     appPort: app_port,
     pidFile: pidfilePath(name),
