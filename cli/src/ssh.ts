@@ -30,6 +30,11 @@ interface RunOptions {
   silent?: boolean;
   /** Timeout in milliseconds */
   timeout?: number;
+  /**
+   * Data to write to the remote command's stdin. Used for credentials, which are
+   * installed from the pipe rather than copied into the guest's home on the way.
+   */
+  input?: string;
 }
 
 export function sshRun(
@@ -43,7 +48,8 @@ export function sshRun(
     '-p', String(port), `${user}@127.0.0.1`, command,
   ];
   const result = spawnSync('ssh', args, {
-    stdio: opts.silent ? 'pipe' : 'inherit',
+    stdio: opts.input !== undefined ? ['pipe', 'pipe', 'pipe'] : (opts.silent ? 'pipe' : 'inherit'),
+    input: opts.input,
     timeout: opts.timeout,
     encoding: 'utf8',
   });

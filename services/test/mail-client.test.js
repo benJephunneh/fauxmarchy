@@ -37,17 +37,18 @@ test("mail: the key is sent as a bearer token and never queried in the URL", asy
 });
 
 test("mail: a missing key file is a sentence, not a crash", async () => {
-  await assert.rejects(
-    () => mail.listMessages({}, { keyFile: "/nonexistent/agentmail.key" }),
-    /No AgentMail credential readable at \/nonexistent\/agentmail\.key/,
-  );
+  const r = await mail.listMessages({}, { keyFile: "/nonexistent/agentmail.key" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /No AgentMail credential readable at \/nonexistent\/agentmail\.key/);
 });
 
 test("mail: an empty key file is refused rather than sent", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-empty-"));
   const keyFile = path.join(dir, "agentmail.key");
   fs.writeFileSync(keyFile, "   \n");
-  await assert.rejects(() => mail.listMessages({}, { keyFile }), /is empty/);
+  const r = await mail.listMessages({}, { keyFile });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /is empty/);
 });
 
 test("mail: reading a message marks it read by removing the unread label", async () => {
@@ -80,4 +81,22 @@ test("mail: 401 says the key is revoked, 429 keeps the retry hint", async () => 
   const r2 = await mail.listMessages({}, limited.opts);
   assert.match(r2.error, /HTTP 429/);
   assert.match(r2.error, /Retry-After: 30s/);
+});
+
+// The credential is on tmpfs, injected at start, so it cannot be taken by a rebake
+// or found at rest in a disk image. /etc is only the transition fallback.
+test("mail: the credential is looked for on tmpfs first, then /etc", () => {
+  assert.deepEqual(mail.KEY_PATHS, ["/run/fauxmarchy/agentmail.key", "/etc/fauxmarchy/agentmail.key"]);
+  assert.deepEqual(mail.keyCandidates({}), mail.KEY_PATHS);
+});
+
+test("mail: an explicit key path is the only one tried", () => {
+  assert.deepEqual(mail.keyCandidates({ keyFile: "/custom/key" }), ["/custom/key"]);
+});
+
+test("mail: a missing credential names where it looked, not a guess", async () => {
+  const r = await mail.listMessages({}, { keyFile: "/nonexistent/fauxmarchy/agentmail.key" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /No AgentMail credential readable at \/nonexistent/);
+  assert.match(r.error, /do not try to create or guess one/);
 });

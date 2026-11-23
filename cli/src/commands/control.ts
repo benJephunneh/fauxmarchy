@@ -6,6 +6,7 @@ import {
   agentExists, readAgentJson, agentEnvPath, agentKeyPath, baseSignature,
   pidfilePath, monitorSockPath,
 } from '../registry.js';
+import { mailKeySource, isPlausibleKey, installMailKeyCommand } from '../mailkey.js';
 import {
   isRunning, readPid, killPid, startVm, waitForShutdown,
   qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
@@ -31,6 +32,51 @@ function syncAgentEnv(name: string): boolean {
     return false;
   }
   return scpTo(ssh_port, VM_USER, envFile, '/home/omarchy/agent.env', { silent: true });
+}
+
+/**
+ * Put the mail credential where a running guest reads it: tmpfs, injected from the
+ * host at every start.
+ *
+ * This is deliberately not a provisioning or bake step. A rebake replaces the
+ * system disk, a recreate replaces it too, and anything stored in either is gone;
+ * a key left in /etc is also, quietly, a secret inside a disk image. Injecting at
+ * boot makes rebuild-survival a property of the start path rather than of where
+ * the file happens to sit.
+ */
+function injectMailKey(name: string): void {
+  const source = mailKeySource();
+  if (!source) {
+    if (!isJsonMode()) {
+      process.stderr.write(
+        '  Mail: no credential on this host (set OPEN_COMPUTER_AGENTMAIL_KEY or place ~/.agentmail.key).\n' +
+        '        The inbox watcher will report that it cannot read its configuration.\n',
+      );
+    }
+    return;
+  }
+
+  let text: string;
+  try {
+    text = fs.readFileSync(source, 'utf8').trim();
+  } catch (err) {
+    if (!isJsonMode()) process.stderr.write(`  Mail: could not read ${source} (${(err as Error).message}).\n`);
+    return;
+  }
+  if (!isPlausibleKey(text)) {
+    // Name the shape, never the contents: a console transcript pasted instead of a
+    // key is the common mistake, and it fails as "invalid key" 2,000 km away.
+    if (!isJsonMode()) {
+      process.stderr.write(`  Mail: ${source} does not look like one API key (truncated, multi-line or pasted text); leaving the guest unchanged.\n`);
+    }
+    return;
+  }
+
+  const { ssh_port } = readAgentJson(name);
+  const result = sshRun(ssh_port, VM_USER, installMailKeyCommand(), { silent: true, input: text + '\n' });
+  if (!result.ok && !isJsonMode()) {
+    process.stderr.write(`  Mail: could not install the credential in '${name}': ${result.output.trim()}\n`);
+  }
 }
 
 function restartServiceInVm(name: string): void {
@@ -95,6 +141,8 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
       process.stderr.write(`  Warning: '${name}' booted but SSH is not answering yet.\n`);
     }
   }
+
+  if (ok) injectMailKey(name);
 
   if (ok && fs.existsSync(agentEnvPath(name))) {
     syncAgentEnv(name);

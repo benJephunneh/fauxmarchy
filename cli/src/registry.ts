@@ -50,13 +50,19 @@ export function agentEnvPath(name: string): string {
  *
  * Size plus mtime is enough to notice a bake: a rebuild always rewrites the file.
  */
-export function baseSignature(): string | null {
+export function baseSignatureOf(file: string): string | null {
   try {
-    const st = fs.statSync(BASE_DISK);
-    return `${st.size}:${Math.floor(st.mtimeMs)}`;
+    const st = fs.statSync(file);
+    // Seconds, not milliseconds: qcow2 mtime sub-second precision is noise, and a
+    // fingerprint that differs from itself is worse than no guard at all.
+    return `${st.size}:${Math.floor(st.mtimeMs / 1000)}`;
   } catch {
     return null;
   }
+}
+
+export function baseSignature(): string | null {
+  return baseSignatureOf(BASE_DISK);
 }
 
 export function pidfilePath(name: string): string {

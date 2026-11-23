@@ -37,3 +37,27 @@ test('stamp: the build number comes from the pinned URL, both layouts', () => {
   assert.equal(buildFromUrl('https://example.org/omarchy/479/omarchy-4.5.0.qcow2'), '479');
   assert.equal(buildFromUrl(undefined), '');
 });
+
+// The base fingerprint decides whether a disk may boot. It compared milliseconds
+// against a value recorded in seconds once, and refused to start a perfectly good
+// agent — a guard that cries wolf is worse than none.
+import * as fs2 from 'fs';
+import * as os2 from 'os';
+import * as path2 from 'path';
+import { baseSignatureOf } from './registry.js';
+
+test('base fingerprint: whole seconds, stable across a re-stat', () => {
+  const file = path2.join(fs2.mkdtempSync(path2.join(os2.tmpdir(), 'fx-base-')), 'base.qcow2');
+  fs2.writeFileSync(file, 'x');
+  const st = fs2.statSync(file);
+  assert.equal(baseSignatureOf(file), `${st.size}:${Math.floor(st.mtimeMs / 1000)}`);
+  assert.equal(baseSignatureOf(file), baseSignatureOf(file));
+});
+
+test('base fingerprint: a rebuilt file changes it', () => {
+  const file = path2.join(fs2.mkdtempSync(path2.join(os2.tmpdir(), 'fx-base-')), 'base.qcow2');
+  fs2.writeFileSync(file, 'x');
+  const before = baseSignatureOf(file);
+  fs2.writeFileSync(file, 'xxxx');
+  assert.notEqual(baseSignatureOf(file), before);
+});

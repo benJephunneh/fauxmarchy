@@ -470,6 +470,36 @@ What this does not do yet: converge a fresh machine (`import`), and export an
 archive. The home volume means the bytes usually survive a bake, so those are
 next rather than urgent.
 
+## Credentials that must outlive the disk they would otherwise live on
+
+The AgentMail key is the case that taught this. It was provisioned into
+`/etc/fauxmarchy/agentmail.key`, which is on the system disk — so a rebake deleted
+it, and the inbox watcher went quiet for exactly as long as nobody was looking.
+
+It is now injected at `up`, from the host, into tmpfs:
+
+```
+host: ~/.agentmail.key            (or OPEN_COMPUTER_AGENTMAIL_KEY)
+  └── open-computer up <agent> ──stdin, sudo install──> /run/fauxmarchy/agentmail.key
+                                                        0440 root:omarchy
+```
+
+Three properties, and the third is the one that made this worth the machinery:
+
+- A rebake, a lost system disk or a `destroy`/`create` round-trip cannot take it,
+  because rebuild-survival is a property of the start path, not of file layout.
+- No copy of the home volume, no archive and no image contains it — the tempting
+  alternative, a directory on `/home`, would ride along in every backup.
+- At rest in the guest it does not exist. `/run` is tmpfs and goes away with the
+  machine, so there is nothing on a disk to read afterwards.
+
+`open-computer up` prints one line and skips injection when the host has no key,
+and refuses a file that is not one line of printable text — a console transcript
+pasted instead of a key otherwise fails as "invalid key" with no hint. Both
+readers (`extensions/mail-client.js` and the plugin's `poll.py`) try `/run` first
+and `/etc` second, so a guest that has not been restarted since the change keeps
+working.
+
 ## The home volume
 
 An agent has two disks. The system disk is a thin overlay on the golden image:

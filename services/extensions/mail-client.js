@@ -10,12 +10,25 @@
 
 const fs = require("fs");
 
-const DEFAULT_KEY_FILE = "/etc/fauxmarchy/agentmail.key";
+// Where a running guest reads the credential. /run is tmpfs: the host injects it at
+// every start, so it cannot be lost by a rebake and cannot be found at rest on a
+// disk image. /etc is the older location, kept as a fallback so a guest that has
+// not been restarted since the change still works.
+const KEY_PATHS = ["/run/fauxmarchy/agentmail.key", "/etc/fauxmarchy/agentmail.key"];
 const DEFAULT_BASE = "https://api.agentmail.to/v0";
 const TIMEOUT_MS = 20000;
 
+/** Every place a credential may be, in the order it should be trusted. */
+function keyCandidates(opts = {}) {
+  const explicit = opts.keyFile || process.env.AGENTMAIL_KEY_FILE;
+  return explicit ? [explicit] : KEY_PATHS;
+}
+
 function keyFile(opts = {}) {
-  return opts.keyFile || process.env.AGENTMAIL_KEY_FILE || DEFAULT_KEY_FILE;
+  const candidates = keyCandidates(opts);
+  return candidates.find((file) => {
+    try { return fs.statSync(file).isFile(); } catch { return false; }
+  }) || candidates[0];
 }
 
 function readKey(opts = {}) {
@@ -50,7 +63,15 @@ function describeFailure(status, body) {
 async function request(method, path, { body, opts = {} } = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const base = opts.baseUrl || process.env.AGENTMAIL_BASE_URL || DEFAULT_BASE;
-  const headers = { Authorization: `Bearer ${readKey(opts)}` };
+  // A missing or unreadable credential is a sentence, not a stack trace: the agent
+  // reading this needs to know who can fix it, not where the throw happened.
+  let key;
+  try {
+    key = readKey(opts);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  const headers = { Authorization: `Bearer ${key}` };
   if (body) headers["Content-Type"] = "application/json";
 
   let response;
@@ -111,6 +132,6 @@ async function sendMessage({ to, cc, subject, text, html, replyTo } = {}, opts =
 }
 
 module.exports = {
-  DEFAULT_KEY_FILE, DEFAULT_BASE, keyFile, readKey, inboxId, describeFailure,
+  KEY_PATHS, keyCandidates, keyFile, readKey, inboxId, describeFailure,
   request, listMessages, getMessage, updateMessage, sendMessage,
 };
