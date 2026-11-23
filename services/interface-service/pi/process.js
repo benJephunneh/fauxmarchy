@@ -302,8 +302,10 @@ function launchPiProcess({
   return proc;
 }
 
-// Unrecorded changes are noticed, not remembered: see state/drift.js.
+// Both lines describe this machine now: unrecorded changes (state/drift.js) and
+// mail waiting to be read (state/mail.js). Neither wakes the model.
 const { driftSection } = require("./../state/drift");
+const { mailSection } = require("./../state/mail");
 
 // ─── Harness dispatch ──────────────────────────────────────────────────────
 // The main session can run on a harness other than pi. Those run one process
@@ -326,7 +328,7 @@ function launchAgentProcess(opts) {
   const harness = harnesses.get(opts.harnessName || harnesses.selected());
   // Per launch, not per module load: the machine changes between turns, and the
   // line has to describe it now.
-  const systemPrompt = `${opts.systemPrompt}${driftSection()}`;
+  const systemPrompt = `${opts.systemPrompt}${mailSection()}${driftSection()}`;
   const launchOpts = { ...opts, systemPrompt };
   if (harness.persistent) return launchPiProcess(launchOpts);
   return launchOneShot(harness, launchOpts);
@@ -440,6 +442,7 @@ module.exports = {
   launchPiProcess,
   launchAgentProcess,
   driftSection,
+  mailSection,
   sendAgentPrompt,
 };
 
