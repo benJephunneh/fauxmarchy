@@ -363,6 +363,7 @@ function launchPiAgent(prompt) {
         "visible-bash.ts",
         "desktop-apps.ts",
         "record-state.ts",
+        "mail.ts",
       ],
       systemPrompt: SYSTEM_PROMPT,
       prompt: effectivePrompt,

@@ -25,6 +25,7 @@ import browserCdp from "../../extensions/browser-cdp";
 import visibleBash from "../../extensions/visible-bash";
 import desktopApps from "../../extensions/desktop-apps";
 import recordState from "../../extensions/record-state";
+import mailTools from "../../extensions/mail";
 
 type PiTool = {
   name: string;
@@ -64,6 +65,7 @@ for (const ext of [
   visibleBash,
   desktopApps,
   recordState,
+  mailTools,
 ]) {
   if (typeof ext === "function") ext(shim);
 }
