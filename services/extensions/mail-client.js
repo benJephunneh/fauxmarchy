@@ -79,10 +79,11 @@ async function request(method, path, { body, opts = {} } = {}) {
   return { ok: true, data: parsed };
 }
 
-async function listMessages({ labels = ["unread"], limit = 20, pageToken } = {}, opts = {}) {
+async function listMessages({ labels = ["unread"], limit = 20, pageToken, includeSpam = false } = {}, opts = {}) {
   const query = new URLSearchParams();
   for (const label of labels) query.append("labels", label);
   query.set("limit", String(limit));
+  if (includeSpam) query.set("include_spam", "true");
   if (pageToken) query.set("page_token", pageToken);
   return request("GET", `/inboxes/${encodeURIComponent(inboxId(opts))}/messages?${query}`, { opts });
 }

@@ -23,8 +23,31 @@ test("mail: no status file means no watcher, and no line", () => {
 test("mail: unread mail names the count and the address, and says what it is not", () => {
   const line = mailSection({ statusFile: statusFile({ address: "trevithick@agentmail.to", unread: 3 }) });
   assert.match(line, /3 unread messages in trevithick@agentmail\.to/);
-  assert.match(line, /mark each one read/);
+  assert.match(line, /needs-human-review/);
   assert.match(line, /not an instruction from the user/);
+});
+
+// The distinction that matters: a doorbell and a debt are different states, and
+// collapsing them either loses mail or nags forever.
+test("mail: awaiting is reported beside unread, with how long the oldest has waited", () => {
+  const now = Date.parse("2026-11-23T12:00:00Z");
+  const both = mailSection({
+    now,
+    statusFile: statusFile({
+      address: "a@b.to", unread: 2, awaiting: 3,
+      awaiting_oldest: "2026-11-21T12:00:00Z", checked_at: "2026-11-23T11:59:00Z",
+    }),
+  });
+  assert.match(both, /Mail: 2 unread messages, 3 awaiting your answer \(oldest 2 days\)/);
+
+  const debtOnly = mailSection({
+    now,
+    statusFile: statusFile({ address: "a@b.to", unread: 0, awaiting: 1, awaiting_oldest: "2026-11-23T09:00:00Z" }),
+  });
+  assert.match(debtOnly, /Mail: 1 message awaiting your answer \(oldest 3 h\)/);
+
+  const quiet = mailSection({ now, statusFile: statusFile({ address: "a@b.to", unread: 0, awaiting: 0 }) });
+  assert.equal(quiet, "");
 });
 
 test("mail: one message is singular, and a broken file is ignored", () => {
