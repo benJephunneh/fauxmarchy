@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  AGENTS_DIR, BASE_DIR, SSH_PORT_BASE, VNC_DISPLAY_BASE, APP_PORT_BASE,
+  AGENTS_DIR, BASE_DIR, BASE_DISK, SSH_PORT_BASE, VNC_DISPLAY_BASE, APP_PORT_BASE,
 } from './config.js';
 
 export interface AgentJson {
@@ -14,6 +14,8 @@ export interface AgentJson {
   vnc_port: number;
   app_port: number;
   disk: string;
+  /** Base image fingerprint when this disk was created; a rebuild invalidates it. */
+  base_id?: string;
   /**
    * The agent's own volume, mounted at /home inside the guest. Optional: agents
    * created before the split have none, and their /home stays on the system disk.
@@ -34,6 +36,27 @@ export function agentJsonPath(name: string): string {
 
 export function agentEnvPath(name: string): string {
   return path.join(agentDir(name), '.env');
+}
+
+/**
+ * A cheap fingerprint of the base image file.
+ *
+ * An agent's system disk is an overlay whose backing file is `base.qcow2`. A bake
+ * rewrites that file in place, so the overlay's clusters point into a different
+ * image than the one they were created against — and QEMU does not check, because
+ * no parent UUID is recorded. The guest then boots into a spinning hang with a
+ * live sshd port and no banner, which reads as "the VM is slow" rather than "the
+ * disks disagree".
+ *
+ * Size plus mtime is enough to notice a bake: a rebuild always rewrites the file.
+ */
+export function baseSignature(): string | null {
+  try {
+    const st = fs.statSync(BASE_DISK);
+    return `${st.size}:${Math.floor(st.mtimeMs)}`;
+  } catch {
+    return null;
+  }
 }
 
 export function pidfilePath(name: string): string {
@@ -102,6 +125,9 @@ export function writeAgentJson(name: string, index: number, harness = 'pi'): Age
     // Absent on agents created before the split; the up path tolerates that.
     home_disk: path.join(dir, 'home.qcow2'),
     ssh_key: agentKeyPath(name),
+    // Which base image this disk was created against. A bake changes it, and the
+    // overlay cannot survive that, so the up path refuses rather than hanging.
+    base_id: baseSignature() ?? undefined,
     created: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
   };
   fs.writeFileSync(agentJsonPath(name), JSON.stringify(agent, null, 2) + '\n');

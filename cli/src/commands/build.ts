@@ -7,6 +7,7 @@ import {
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
 import { basePidfile, baseMonitorSock, listAgents, readAgentJson } from '../registry.js';
+import { imageStamp } from '../stamp.js';
 import { fetchBaseImage, provisionBaseImage, ensureBaseKey } from './base.js';
 import {
   isRunning, startVm, waitForShutdown, qemuImgConvert,
@@ -148,15 +149,11 @@ export function registerBuildCommand(program: Command): void {
       if (!instal.ok) jsonErr('Could not install oc-state in the guest');
 
       // The machine's identity, written only by a bake. oc-state compares this to
-      // the baseline: a deploy of the app is not a new machine, a bake is.
+      // the baseline: deploying the app is not a new machine, baking is.
       const meta = fs.existsSync(BASE_MANIFEST)
         ? JSON.parse(fs.readFileSync(BASE_MANIFEST, 'utf8'))
         : {};
-      const stamp = [
-        meta.omarchy_version || meta.version || 'unknown',
-        meta.build || '',
-        (meta.vm && meta.vm.sha256 ? meta.vm.sha256.slice(0, 12) : ''),
-      ].filter(Boolean).join(' ');
+      const stamp = imageStamp(meta);
       const stamped = sshRun(
         BASE_SSH_PORT, VM_USER,
         `sudo mkdir -p /etc/open-computer && printf '%s\\n' ${JSON.stringify(stamp)} | sudo tee /etc/open-computer/image >/dev/null`,

@@ -1,9 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { Command } from 'commander';
-import { VM_USER, SETUP_DIR, BASE_DISK, RENDER_NODE, renderNodeAvailable } from '../config.js';
+import { VM_USER, SETUP_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable } from '../config.js';
 import {
-  agentExists, readAgentJson, agentEnvPath, agentKeyPath,
+  agentExists, readAgentJson, agentEnvPath, agentKeyPath, baseSignature,
   pidfilePath, monitorSockPath,
 } from '../registry.js';
 import {
@@ -43,6 +43,22 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
   useAgentKey(name);
 
   const agent = readAgentJson(name);
+
+  // A system disk is an overlay on base.qcow2, and a bake rewrites that file. QEMU
+  // records no parent UUID here, so nothing notices at open time: the guest spins
+  // at 100% CPU with sshd's port open and never sends a banner. Say so instead, and
+  // say how to fix it without losing what is on the home volume.
+  const signature = baseSignature();
+  if (agent.base_id && signature && agent.base_id !== signature) {
+    const keep = `${BASE_DIR}/${name}-home.qcow2`;
+    jsonErr(
+      `Agent '${name}' was created against a different base image, and the base was rebuilt since.\n` +
+      'Its system disk is an overlay of the old image, so it cannot boot against the new one.\n' +
+      `Its home volume is unaffected. Rebuild the system disk around it:\n` +
+      `  open-computer destroy ${name} --keep-home ${keep}\n` +
+      `  open-computer create ${name} --home ${keep}`,
+    );
+  }
   const { disk, ssh_port, vnc_display, app_port } = agent;
   // Agents created before the split have no home volume; attaching nothing is
   // correct for them, and their /home stays on the system disk.
