@@ -3,10 +3,10 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import {
-  SERVICE_DIR, SETUP_DIR, VM_USER, VM_HOME, VM_UID, BASE_DISK, BASE_DIR,
+  SERVICE_DIR, SETUP_DIR, VM_USER, VM_HOME, VM_UID, BASE_DISK, BASE_DIR, BASE_MANIFEST,
   SSH_PORT_BASE, APP_PORT_BASE,
 } from '../config.js';
-import { basePidfile, baseMonitorSock } from '../registry.js';
+import { basePidfile, baseMonitorSock, listAgents, readAgentJson } from '../registry.js';
 import { fetchBaseImage, provisionBaseImage, ensureBaseKey } from './base.js';
 import {
   isRunning, startVm, waitForShutdown, qemuImgConvert,
@@ -26,6 +26,21 @@ export function registerBuildCommand(program: Command): void {
       const pf = basePidfile();
       if (isRunning(pf)) {
         jsonErr('Base image is already running. Shut it down first (open-computer base down).');
+      }
+
+      // Every agent overlay read-locks base.qcow2, so a bake cannot open it for
+      // writing. QEMU's error for that names a lock and not a cause, and the build
+      // then dies later at SSH — so say what it is, and who has to stop.
+      const runningAgents = listAgents().filter((name) => {
+        const agent = readAgentJson(name);
+        return isRunning(`${path.dirname(agent.disk)}/qemu.pid`);
+      });
+      if (runningAgents.length > 0) {
+        jsonErr(
+          `Agents are running: ${runningAgents.join(', ')}.\n` +
+          'Their disks are overlays on the base image, so it cannot be opened for writing.\n' +
+          `Stop them first: ${runningAgents.map((a) => `open-computer down ${a}`).join(' && ')}`,
+        );
       }
 
       // A fresh clone has no guest image. Downloading the pinned one here means
@@ -131,6 +146,22 @@ export function registerBuildCommand(program: Command): void {
         'sudo install -m755 /tmp/oc-state.js /opt/open-computer/oc-state.js && sudo ln -sf /opt/open-computer/oc-state.js /usr/local/bin/oc-state',
       );
       if (!instal.ok) jsonErr('Could not install oc-state in the guest');
+
+      // The machine's identity, written only by a bake. oc-state compares this to
+      // the baseline: a deploy of the app is not a new machine, a bake is.
+      const meta = fs.existsSync(BASE_MANIFEST)
+        ? JSON.parse(fs.readFileSync(BASE_MANIFEST, 'utf8'))
+        : {};
+      const stamp = [
+        meta.omarchy_version || meta.version || 'unknown',
+        meta.build || '',
+        (meta.vm && meta.vm.sha256 ? meta.vm.sha256.slice(0, 12) : ''),
+      ].filter(Boolean).join(' ');
+      const stamped = sshRun(
+        BASE_SSH_PORT, VM_USER,
+        `sudo mkdir -p /etc/open-computer && printf '%s\\n' ${JSON.stringify(stamp)} | sudo tee /etc/open-computer/image >/dev/null`,
+      );
+      if (!stamped.ok) jsonErr('Could not write the image stamp (/etc/open-computer/image)');
 
       info('  Uploading extensions...');
       for (const f of fs.readdirSync(path.join(SERVICE_DIR, 'extensions'))) {

@@ -362,6 +362,7 @@ function launchPiAgent(prompt) {
         "browser-cdp.ts",
         "visible-bash.ts",
         "desktop-apps.ts",
+        "record-state.ts",
       ],
       systemPrompt: SYSTEM_PROMPT,
       prompt: effectivePrompt,

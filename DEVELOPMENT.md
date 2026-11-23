@@ -452,6 +452,20 @@ into `~/.codex/AGENTS.md` — so it travels with the turn rather than depending 
 the agent remembering a file. `state_check` is the tool that distrusts all of
 that: it reports what changed and was not written down.
 
+**And the machine says so itself.** Every launch appends one line to the
+instructions when the manifest is behind the machine — `state/drift.js`, computed
+per turn, silent when there is nothing to say. That is what closes the loop: the
+prompt asks the agent to record, and the line names what it failed to record.
+
+Two rules that came from getting them wrong:
+
+- **The image identity is written by the bake** (`/etc/open-computer/image`), never
+  derived from the app bundle. Hashing the bundle meant every service deploy
+  silently retook the baseline and erased the drift.
+- **`check` never retakes a stale baseline.** Retaking inside a report always
+  yields "no drift". A stale baseline is reported as stale; `baseline` or a bake
+  retakes it.
+
 What this does not do yet: converge a fresh machine (`import`), and export an
 archive. The home volume means the bytes usually survive a bake, so those are
 next rather than urgent.

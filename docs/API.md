@@ -372,7 +372,9 @@ which image it describes.
 `POST /api/v1/state` records an entry — `{area, key, value, why, verify?,
 artifact?}` — and returns `400` with the reason when `why` is missing or the value
 looks like a credential. `POST /api/v1/state/baseline` retakes the baseline
-(`{force: true}` to do it unconditionally).
+(`{force: true}` to do it unconditionally). `check` never retakes a stale baseline
+for you — a report that rewrites its own reference is a report that always says
+"no drift".
 
 ### `GET /desktop/`
 

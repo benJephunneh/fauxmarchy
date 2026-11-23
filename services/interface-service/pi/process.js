@@ -301,6 +301,9 @@ function launchPiProcess({
   return proc;
 }
 
+// Unrecorded changes are noticed, not remembered: see state/drift.js.
+const { driftSection } = require("./../state/drift");
+
 // ─── Harness dispatch ──────────────────────────────────────────────────────
 // The main session can run on a harness other than pi. Those run one process
 // per turn and speak their own protocol, so their events are translated into
@@ -320,8 +323,12 @@ const lastLaunch = new Map();
 
 function launchAgentProcess(opts) {
   const harness = harnesses.get(opts.harnessName || harnesses.selected());
-  if (harness.persistent) return launchPiProcess(opts);
-  return launchOneShot(harness, opts);
+  // Per launch, not per module load: the machine changes between turns, and the
+  // line has to describe it now.
+  const systemPrompt = `${opts.systemPrompt}${driftSection()}`;
+  const launchOpts = { ...opts, systemPrompt };
+  if (harness.persistent) return launchPiProcess(launchOpts);
+  return launchOneShot(harness, launchOpts);
 }
 
 function launchOneShot(harness, {
@@ -431,6 +438,7 @@ module.exports = {
   buildPiArgs,
   launchPiProcess,
   launchAgentProcess,
+  driftSection,
   sendAgentPrompt,
 };
 

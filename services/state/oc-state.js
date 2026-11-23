@@ -230,22 +230,29 @@ function buildInventory(opts = {}) {
 }
 
 /**
- * Which image this guest is running. A bake changes it, which is how a baseline
- * recorded on an older system is noticed as stale rather than reported as drift.
+ * Which image this guest is running.
+ *
+ * Not the app bundle: that changes on every service deploy, and a deploy is not a
+ * new machine. Hashing it meant each deploy silently retook the baseline and
+ * erased the drift it was supposed to report. The stamp is written by the bake,
+ * from the base image's own identity, so only a bake changes it.
  */
-function imageId() {
-  const parts = [];
+function imageId(opts = {}) {
+  const stampFile = opts.stampFile || "/etc/open-computer/image";
+  try {
+    const stamp = fs.readFileSync(stampFile, "utf8").trim();
+    if (stamp) return stamp.split(/\s+/).slice(0, 3).join("-");
+  } catch {}
+  // An image built before the stamp existed: version is still better than nothing.
   try {
     const osr = fs.readFileSync("/etc/os-release", "utf8");
-    const build = osr.match(/^BUILD_ID=(.*)$/m);
     const version = osr.match(/^VERSION_ID=(.*)$/m);
-    if (version) parts.push(version[1].replace(/"/g, ""));
-    if (build) parts.push(build[1].replace(/"/g, ""));
-  } catch {}
-  try {
-    parts.push(sha256File("/opt/open-computer/interface-service.cjs").slice(0, 12));
-  } catch {}
-  return parts.join("-") || "unknown";
+    const build = osr.match(/^BUILD_ID=(.*)$/m);
+    return [version && version[1], build && build[1]]
+      .filter(Boolean).map((v) => v.replace(/"/g, "")).join("-") || "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 // ─── baseline and drift ─────────────────────────────────────────────────────
@@ -410,10 +417,19 @@ function main() {
       return 0;
     }
     case "check": {
-      const { baseline } = ensureBaseline(false);
+      // Deliberately does not retake a stale baseline: retaking inside a report
+      // always yields "0 changes", which is exactly the drift it was asked about.
+      const baseline = readBaseline() || ensureBaseline(false).baseline;
+      const stale = baseline.image !== imageId();
       const drift = computeDrift(baseline, buildInventory());
-      if (flags.json) console.log(JSON.stringify({ drift, declared: currentState() }, null, 2));
-      else console.log(report(drift, currentState()));
+      if (flags.json) console.log(JSON.stringify({ drift, stale, baseline_image: baseline.image, image: imageId(), declared: currentState() }, null, 2));
+      else if (stale) {
+        console.log(
+          `baseline describes ${baseline.image}, this machine is ${imageId()}.\n` +
+          "Retake it with `oc-state baseline` (a bake does this at startup); the diff against a\n" +
+          "different image would only describe the image, not what anyone changed.",
+        );
+      } else console.log(report(drift, currentState()));
       return 0;
     }
     case "baseline": {

@@ -95,7 +95,7 @@ test("state: check is clean against a fresh baseline, and sees a config change",
   assert.match(r.out, /\.config\/app\/conf\.yml/);
 });
 
-test("state: a baseline from a different image is retaken, not reported as drift", () => {
+test("state: a baseline from a different image is retaken by `baseline`, and journalled", () => {
   const s = sandbox();
   fs.mkdirSync(s.stateDir, { recursive: true });
   fs.writeFileSync(path.join(s.stateDir, "baseline.json"), JSON.stringify({
@@ -105,16 +105,50 @@ test("state: a baseline from a different image is retaken, not reported as drift
     units: [],
     config: {},
   }));
-  fs.appendFileSync(path.join(s.stateDir, "journal.jsonl"), JSON.stringify({
-    ts: "2026-01-01T00:00:00Z", kind: "baseline", writer: "system",
-    area: "_baseline", key: "captured", value: "omarchy-4.4.0-999-deadbeef", why: "first run",
-  }) + "\n");
 
-  const r = s.run(["check"]);
-  assert.match(r.out, /no drift/, `stale baseline should be retaken, got: ${r.out}`);
+  // A stale baseline no longer reports the old image's whole package list as
+  // drift; it says so and waits to be retaken by a bake or by hand.
+  assert.match(s.run(["check"]).out, /baseline describes omarchy-4\.4\.0-999-deadbeef/);
+
+  const r = s.run(["baseline"]);
+  assert.match(r.out, /baseline captured \(image changed\)/);
 
   const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8").trim().split("\n")
     .map((l) => JSON.parse(l));
   const retake = journal.filter((e) => e.kind === "baseline").pop();
   assert.match(retake.why, /system image changed/);
+});
+
+// The image identity used to be a hash of the app bundle, which changes on every
+// service deploy — so each deploy silently retook the baseline and erased the
+// drift it exists to report. Only a bake may change this.
+test("state: the image id comes from the bake stamp, not from deployable files", () => {
+  const { imageId } = require("../state/oc-state");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "img-"));
+  const stamp = path.join(dir, "image");
+  fs.writeFileSync(stamp, "4.5.0 479 dcb401aabf1b\n");
+
+  const first = imageId({ stampFile: stamp });
+  assert.equal(first, "4.5.0-479-dcb401aabf1b");
+
+  // A deploy replaces bundled files; the id must not move.
+  fs.writeFileSync(path.join(dir, "interface-service.cjs"), "new bundle");
+  assert.equal(imageId({ stampFile: stamp }), first);
+});
+
+// Retaking the baseline inside `check` always reported "no drift", which is the
+// one thing a drift report must never say when there is drift.
+test("state: check reports a stale baseline instead of silently retaking it", () => {
+  const s = sandbox();
+  fs.mkdirSync(s.stateDir, { recursive: true });
+  const stale = { taken_at: "2026-01-01T00:00:00Z", image: "omarchy-4.4.0-1-abc123", packages: [], units: [], config: {} };
+  fs.writeFileSync(path.join(s.stateDir, "baseline.json"), JSON.stringify(stale));
+
+  const r = s.run(["check"]);
+  assert.match(r.out, /baseline describes omarchy-4\.4\.0-1-abc123/);
+  assert.match(r.out, /Retake it with `oc-state baseline`/);
+  assert.doesNotMatch(r.out, /no drift/);
+
+  const after = JSON.parse(fs.readFileSync(path.join(s.stateDir, "baseline.json"), "utf8"));
+  assert.equal(after.image, "omarchy-4.4.0-1-abc123", "the report must not rewrite the baseline");
 });
