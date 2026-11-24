@@ -1301,8 +1301,12 @@
         if (!res.ok) return;
         const s = await res.json();
         const since = s.turn_since ? Date.parse(s.turn_since) : 0;
-        setWorking(s.working === true, since, s.turn_session_name, s.turn_queue || 0);
-        if ((s.turn_queue || 0) !== _turnQueue) refreshQueueStrip();
+        // Read the old depth before setWorking overwrites it, or this comparison is
+        // always false and the strip shows a prompt that already ran.
+        const depth = s.turn_queue || 0;
+        const queueChanged = depth !== _turnQueue;
+        setWorking(s.working === true, since, s.turn_session_name, depth);
+        if (queueChanged) refreshQueueStrip();
       } catch (_) {
         // Offline or restarting: leave the last known state alone rather than
         // claiming the agent stopped just because the page could not ask.
@@ -1669,6 +1673,7 @@
 
           if (msg.type === 'connected') {
             pollWorking();
+            refreshQueueStrip();
             statusName = msg.name || 'agent';
             const statusLabel = msg.agent_status === 'running' ? 'Agent running'
               : msg.agent_status === 'done' ? `Agent done (exit ${msg.last_exit_code})`
