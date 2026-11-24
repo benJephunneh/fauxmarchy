@@ -48,6 +48,26 @@ test("queue: a long prompt is listed by its opening, not in full", () => {
   assert.equal(queue.list(ws)[0].preview.length, 120);
 });
 
+test("queue: run-now takes the item out, so it cannot run twice", () => {
+  const ws = {};
+  queue.enqueue(ws, { prompt: "a", sessionId: "s1" });
+  queue.enqueue(ws, { prompt: "b", sessionId: "s2" });
+  const taken = queue.takeAt(ws, 1);
+  assert.equal(taken.prompt, "b");
+  assert.equal(taken.sessionId, "s2");
+  assert.equal(queue.depth(ws), 1);
+  assert.equal(queue.takeAt(ws, 1), null, "the index is gone");
+});
+
+test("queue: takeAt refuses nonsense indexes", () => {
+  const ws = {};
+  queue.enqueue(ws, { prompt: "a", sessionId: "s1" });
+  assert.equal(queue.takeAt(ws, 3), null);
+  assert.equal(queue.takeAt(ws, -1), null);
+  assert.equal(queue.takeAt(ws, "0"), null);
+  assert.equal(queue.depth(ws), 1);
+});
+
 test("queue: an empty workspace is a queue with nothing in it", () => {
   const ws = {};
   assert.equal(queue.depth(ws), 0);

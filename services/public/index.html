@@ -465,6 +465,9 @@
       line-height: 1; padding: 0 2px;
     }
     #queue-strip .qitem button:hover { color: #e0e0e0; }
+    #queue-strip .qitem .q-session {
+      font-style: normal; color: #666; border-left: 1px solid #333; padding-left: 6px;
+    }
 
     /* ─── Combo button ─── */
     .combo-btn {
@@ -1270,13 +1273,20 @@
       try {
         const res = await fetch('/api/v1/queue', { cache: 'no-store' });
         if (!res.ok) return;
-        const { items } = await res.json();
+        const { items, active_session } = await res.json();
         if (!items || !items.length) { strip.hidden = true; strip.innerHTML = ''; return; }
         strip.hidden = false;
-        strip.innerHTML = '<span class="q-label">queued</span>' + items.map(i =>
-          `<span class="qitem" title="Starts when the running turn ends"><span>${esc(i.preview)}</span>` +
-          `<button data-queue-index="${i.index}" title="Remove">&#215;</button></span>`
-        ).join('');
+        strip.innerHTML = '<span class="q-label">queued</span>' + items.map(i => {
+          // An item waits for its own session. When that is not the one on screen,
+          // say so — otherwise it reads as a prompt that will never run.
+          const elsewhere = i.session_id && active_session && i.session_id !== active_session;
+          const label = elsewhere && i.session_name
+            ? `<em class="q-session">${esc(String(i.session_name).slice(0, 28))}</em>` : '';
+          const run = _working ? '' : `<button data-queue-run="${i.index}" title="Run this now">&#9654;</button>`;
+          return `<span class="qitem" title="Starts when its turn ends">` +
+            `<span>${esc(i.preview)}</span>${label}${run}` +
+            `<button data-queue-index="${i.index}" title="Remove">&#215;</button></span>`;
+        }).join('');
       } catch (_) {
         // Offline: leave the last known queue alone.
       } finally {
@@ -1285,6 +1295,17 @@
     }
 
     document.getElementById('queue-strip').addEventListener('click', async (e) => {
+      const runBtn = e.target.closest('button[data-queue-run]');
+      if (runBtn) {
+        const res = await fetch(`/api/v1/queue/${runBtn.dataset.queueRun}/run`, { method: 'POST' }).catch(() => null);
+        if (res && !res.ok) {
+          const data = await res.json().catch(() => ({}));
+          addLog(`Could not run it now: ${data.error || res.status}`, 'error');
+        }
+        refreshQueueStrip();
+        pollWorking();
+        return;
+      }
       const btn = e.target.closest('button[data-queue-index]');
       if (!btn) return;
       await fetch(`/api/v1/queue/${btn.dataset.queueIndex}`, { method: 'DELETE' }).catch(() => {});

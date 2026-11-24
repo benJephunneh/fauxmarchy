@@ -38,6 +38,13 @@ function removeAt(ws, index) {
   return true;
 }
 
+/** Remove an item and hand it back, for "run this now" rather than "wait". */
+function takeAt(ws, index) {
+  const queue = q(ws);
+  if (!Number.isInteger(index) || index < 0 || index >= queue.length) return null;
+  return queue.splice(index, 1)[0];
+}
+
 function clear(ws) {
   const queue = q(ws);
   const removed = queue.length;
@@ -58,4 +65,4 @@ function drainFor(ws, sessionId) {
   return queue.shift();
 }
 
-module.exports = { enqueue, list, depth, removeAt, clear, drainFor };
+module.exports = { enqueue, list, depth, removeAt, takeAt, clear, drainFor };

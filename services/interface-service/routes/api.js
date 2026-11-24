@@ -10,6 +10,7 @@ const { launchPiAgent, getTaskUsage } = require("../session/hypervisor");
 const { currentTurn } = require("../session/turn-status");
 const { canAnswerMidTurn } = require("../idle-detector");
 const turnQueue = require("../session/queue");
+const chatLog = require("../session/chat-log");
 const { getProxyUsage, resetProxyUsage } = require("../llm-proxy");
 const {
   normalizePlanItems,
@@ -99,7 +100,38 @@ function registerApiRoutes(app) {
   // What is waiting, and why. A queued prompt used to be invisible: the bubble
   // appeared and nothing said the turn had not started yet.
   app.get("/api/v1/queue", (req, res) => {
-    res.json({ items: turnQueue.list(workspace), depth: turnQueue.depth(workspace) });
+    // The owning session's name matters: an item waits for its own session, so a
+    // prompt queued in one tab looks stuck when you are reading another one.
+    const items = turnQueue.list(workspace).map((item) => {
+      const session = item.session_id ? chatLog.getSession(item.session_id) : null;
+      return { ...item, session_name: session ? session.name || null : null };
+    });
+    res.json({ items, depth: turnQueue.depth(workspace), active_session: chatLog.ensureActive() });
+  });
+
+  // "Run this now" — for a prompt that is waiting because of which session you are
+  // looking at rather than because a turn is busy. Refuses while a child is alive:
+  // two turns on one desktop is the thing the queue exists to prevent.
+  app.post("/api/v1/queue/:index/run", (req, res) => {
+    if (workspace.piProcess || workspace.planningProcess) {
+      return res.status(409).json({
+        error: "a turn is still running — wait for it, or send with Ctrl+Enter to interrupt",
+      });
+    }
+    const item = turnQueue.takeAt(workspace, Number(req.params.index));
+    if (!item) return res.status(404).json({ error: "no queued prompt at that index" });
+    if (item.sessionId && chatLog.getSession(item.sessionId)) {
+      chatLog.activateSession(item.sessionId);
+    }
+    console.log(`[queue] running a waiting prompt now (session ${item.sessionId})`);
+    broadcast({
+      type: "session_queued",
+      session_id: item.sessionId,
+      ahead: turnQueue.depth(workspace),
+      started: true,
+    });
+    launchPiAgent(item.prompt);
+    res.json({ status: "running", session_id: item.sessionId, depth: turnQueue.depth(workspace) });
   });
 
   app.delete("/api/v1/queue/:index", (req, res) => {
