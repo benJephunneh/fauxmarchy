@@ -26,6 +26,8 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
+const { effectDigest, sameDigest, shortDigest, normaliseOrigin } = require("./digest");
+const { createNtfyTransport } = require("./transport/ntfy");
 
 const HOME = os.homedir();
 const CONFIG_PATH = process.env.FX_VAULT_CONFIG || path.join(HOME, ".config/fauxmarchy/vault.json");
@@ -49,6 +51,9 @@ function loadConfig(file = CONFIG_PATH) {
     socket: raw.socket || path.join(STATE_DIR, "vault.sock"),
     ttlSeconds: raw.ttl_seconds || DEFAULT_TTL_SECONDS,
     passCommand: raw.pass_command || "pass",
+    // Carried through unchanged: loadConfig validates accounts, but the transport is
+    // the seam and its own module is the thing that knows what it needs.
+    transport: raw.transport || null,
     accounts,
   };
 }
@@ -63,7 +68,7 @@ const newId = () => crypto.randomBytes(6).toString("hex");
  * `readSecret` is the only thing that touches `pass`; every test uses a fake, so
  * the tests never need a GPG key and the real path is one small function.
  */
-function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) {
+function createBroker({ config, readSecret, audit = () => {}, now = Date.now, onRequest = () => {} }) {
   const requests = new Map(); // id -> request
 
   function expired(req) {
@@ -82,18 +87,50 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
 
   return {
     /** What the guest is allowed to do: ask. */
-    request({ account, reason, site }) {
+    request({ account, reason, site, origin, effect, purpose }) {
       const acct = config.accounts[account];
       if (!acct) return { error: `no such account: ${account}`, status: 404 };
       if (!reason || !String(reason).trim()) return { error: "a reason is required", status: 400 };
+
+      // An effect is required: "let the agent have the password" is not an action,
+      // it is a permission, and permissions cannot be approved meaningfully.
+      if (!effect || typeof effect !== "object" || !effect.tool) {
+        return { error: "an effect with a tool is required", status: 400 };
+      }
+
+      const normalised = normaliseOrigin(origin || acct.origin);
+      if (normalised && normalised.error) return { error: normalised.error, status: 400 };
+      const originValue = normalised ? normalised.origin : null;
       if (acct.site && site && site !== acct.site) {
         return { error: `account ${account} is bound to ${acct.site}, not ${site}`, status: 403 };
       }
+      // A host-only binding stays supported: it is what the older configs recorded,
+      // and it still refuses a look-alike host, just less precisely than an origin.
+      if (acct.site && originValue && new URL(originValue).host !== acct.site) {
+        return { error: `account ${account} is bound to ${acct.site}, not ${new URL(originValue).host}`, status: 403 };
+      }
+      if (acct.origin) {
+        const bound = normaliseOrigin(acct.origin);
+        if (!bound || bound.error) return { error: `account ${account} has a bad bound origin`, status: 500 };
+        if (!originValue || originValue !== bound.origin) {
+          return { error: `account ${account} is bound to ${bound.origin}, not ${originValue || "no origin"}`, status: 403 };
+        }
+      }
+
+      // Computed here, from the fields, never accepted from the caller: an
+      // agent-supplied digest would be a signature on the agent's own work.
+      const digest = effectDigest({ account, origin: originValue, effect });
+
       const id = newId();
       const req = {
         id,
         account,
+        origin: originValue,
         site: acct.site || site || null,
+        purpose: purpose ? String(purpose).slice(0, 120) : null,
+        effect: { tool: String(effect.tool), argv: Array.isArray(effect.argv) ? effect.argv.map(String) : [] },
+        digest,
+        code: newId(), // one-time answer code, handed to the transport only
         reason: String(reason).slice(0, 500),
         state: "pending",
         createdAt: now(),
@@ -109,14 +146,51 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
         }
       }
       requests.set(id, req);
-      audit({ event: "requested", id, account, site: req.site, reason: req.reason });
-      return { status: 200, body: { id, account, site: req.site, expires_at: req.expiresAt, ttl_seconds: REQUEST_TTL_SECONDS } };
+      audit({
+        event: "requested",
+        id,
+        account,
+        origin: req.origin,
+        digest: req.digest,
+        tool: req.effect.tool,
+        reason: req.reason,
+      });
+      try {
+        onRequest(req);
+      } catch (err) {
+        audit({ event: "notify_failed", id, account, error: err.message });
+      }
+      // No code, no digest echo beyond the short form: the guest already knows what
+      // it asked for, and a response it cannot mint is a response it cannot replay.
+      return {
+        status: 200,
+        body: {
+          id,
+          account,
+          origin: req.origin,
+          short_digest: shortDigest(req.digest),
+          expires_at: req.expiresAt,
+          ttl_seconds: REQUEST_TTL_SECONDS,
+        },
+      };
     },
 
     status({ id }) {
       const { req, error, status } = findLive(id);
       if (error) return { error, status };
-      return { status: 200, body: { id: req.id, state: req.state, account: req.account, site: req.site } };
+      return {
+        status: 200,
+        body: {
+          id: req.id,
+          state: req.state,
+          account: req.account,
+          origin: req.origin,
+          purpose: req.purpose,
+          effect: req.effect,
+          digest: req.digest,
+          short_digest: shortDigest(req.digest),
+        },
+      };
     },
 
     /** Humans only — served on the unix socket. */
@@ -140,7 +214,7 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
      * very machine being authorized — ceremony, not security. What binds a
      * redemption to a human is the approved state and its short expiry.
      */
-    async redeem({ id }) {
+    async redeem({ id, origin, effect }) {
       const { req, error, status } = findLive(id);
       if (error) return { error, status };
       if (req.state === "denied") return { error: "denied", status: 403 };
@@ -151,6 +225,27 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
         audit({ event: "grant_expired", id, account: req.account });
         return { error: "approval expired", status: 410 };
       }
+      // The effect in the redeem call is recomputed and compared against what was
+      // approved. This is the whole point: an approval for one action cannot be
+      // spent on another, because the other action has a different digest.
+      if (!effect || typeof effect !== "object" || !effect.tool) {
+        return { error: "an effect with a tool is required to redeem", status: 400 };
+      }
+      const normalised = normaliseOrigin(origin || req.origin);
+      const originValue = normalised && !normalised.error ? normalised.origin : null;
+      const digest = effectDigest({ account: req.account, origin: originValue, effect });
+      if (!sameDigest(digest, req.digest)) {
+        audit({
+          event: "digest_mismatch",
+          id,
+          account: req.account,
+          approved: req.digest,
+          attempted: digest,
+          tool: String(effect.tool),
+        });
+        return { error: "this is not the action that was approved", status: 403 };
+      }
+
       const acct = config.accounts[req.account];
       let secret;
       try {
@@ -164,6 +259,12 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
       return { status: 200, body: { id, account: req.account, secret } };
     },
 
+    /** For transports. Never served on the guest listener. */
+    codeFor(id) {
+      const req = requests.get(id);
+      return req && req.state === "pending" ? req.code : null;
+    },
+
     list() {
       const items = [...requests.values()]
         .filter((r) => r.state === "pending" || r.state === "approved")
@@ -173,6 +274,11 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now }) 
           site: r.site,
           reason: r.reason,
           state: r.state,
+          origin: r.origin,
+          purpose: r.purpose,
+          effect: r.effect,
+          digest: r.digest,
+          short_digest: shortDigest(r.digest),
           age_seconds: Math.round((now() - r.createdAt) / 1000),
         }));
       return { status: 200, body: { items } };
@@ -294,11 +400,45 @@ function start({ configPath, tokenPath, stateDir, log = console.log } = {}) {
         `'head -c 32 /dev/urandom | base64' and chmod 600`,
     );
   }
+  // The transport is a seam: local approval is the unix socket, the phone is ntfy.
+  // Both end in the same decide(), so the state machine does not know or care which
+  // one a human used.
+  const transport = config.transport && config.transport.type === "ntfy"
+    ? createNtfyTransport({
+        // Config files are snake_case; the module is camelCase. Mapping explicitly
+        // is the difference between talking to your own relay and, silently, to
+        // ntfy.sh — which is what a missing base_url would have meant.
+        baseUrl: config.transport.base_url,
+        topic: config.transport.topic,
+        replyTopic: config.transport.reply_topic,
+        token: config.transport.token,
+        actionToken: config.transport.action_token,
+        allowPublic: config.transport.allow_public === true,
+        pollSeconds: config.transport.poll_seconds,
+        log,
+      })
+    : null;
+
   const broker = createBroker({
     config,
     readSecret: passReader(config.passCommand),
     audit: auditWriter(path.join(stateDir || STATE_DIR, "vault.log")),
+    onRequest: (req) => {
+      if (transport) {
+        transport.notify(req).catch((err) => log(`[vault] could not reach the phone: ${err.message}`));
+        return;
+      }
+      // Local-only: a desktop notification is the doorbell; fx-vault is the door.
+      try {
+        execFile("notify-send", ["-u", "critical", "-a", "Fauxmarchy",
+          `${req.account} wants your password`, `${req.effect.tool} — ${req.reason}`], () => {});
+      } catch (_) {
+        // A dead notification daemon must not fail the request.
+      }
+    },
   });
+
+  if (transport) transport.start(broker);
   const guest = guestServer({ broker, token, log });
   guest.listen(config.port, "127.0.0.1", () => log(`[vault] guest listener on 127.0.0.1:${config.port}`));
 

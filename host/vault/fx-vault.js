@@ -41,8 +41,13 @@ function call(method, urlPath) {
 function print(items) {
   if (!items.length) return console.log("Nothing waiting.");
   for (const r of items) {
-    console.log(`${r.id}  ${r.account.padEnd(16)} ${String(r.state).padEnd(9)} ${r.age_seconds}s  ${r.site || "-"}`);
-    console.log(`      why: ${r.reason}`);
+    console.log(`${r.id}  ${r.account.padEnd(16)} ${String(r.state).padEnd(9)} ${r.age_seconds}s`);
+    // The effect first and in full: this is what you are authorizing. The agent's
+    // sentence goes underneath, where it cannot be mistaken for the decision.
+    const argv = (r.effect && r.effect.argv) || [];
+    console.log(`      effect: ${r.effect ? r.effect.tool : "?"} ${argv.join(" ")}`.trimEnd());
+    console.log(`      origin: ${r.origin || "unbound"}   digest: ${r.short_digest || "-"}`);
+    console.log(`      it says: ${r.reason}`);
   }
 }
 
@@ -64,8 +69,11 @@ async function main(argv) {
         const fresh = items.filter((i) => !seen.has(i.id + i.state));
         for (const i of fresh) {
           seen.add(i.id + i.state);
-          console.log(`\n${i.account} asks for your password (${i.site || "no site"}) — ${i.age_seconds}s ago`);
-          console.log(`  why: ${i.reason}`);
+          const argv = (i.effect && i.effect.argv) || [];
+          console.log(`\n${i.account} asks for your password — ${i.age_seconds}s ago`);
+          console.log(`  effect: ${i.effect ? i.effect.tool : "?"} ${argv.join(" ")}`.trimEnd());
+          console.log(`  origin: ${i.origin || "unbound"}   digest: ${i.short_digest || "-"}`);
+          console.log(`  it says: ${i.reason}`);
           console.log(`  approve: fx-vault approve ${i.id}    deny: fx-vault deny ${i.id}`);
         }
         for (const i of items) seen.add(i.id + i.state);
