@@ -9,6 +9,7 @@ const { cleanupDesktop, sendRpcPrompt, sendAgentPrompt } = require("../pi/proces
 const { launchPiAgent, getTaskUsage } = require("../session/hypervisor");
 const { currentTurn } = require("../session/turn-status");
 const { canAnswerMidTurn } = require("../idle-detector");
+const turnQueue = require("../session/queue");
 const { getProxyUsage, resetProxyUsage } = require("../llm-proxy");
 const {
   normalizePlanItems,
@@ -69,6 +70,7 @@ function registerApiRoutes(app) {
       turn_session_name: turn.session_name || null,
       turn_since: turn.since || null,
       turn_elapsed_ms: turn.elapsed_ms ?? null,
+      turn_queue: turnQueue.depth(workspace),
       last_exit_code: workspace.lastExitCode,
       subagent_run: workspace.subagentRun
         ? {
@@ -93,6 +95,21 @@ function registerApiRoutes(app) {
   });
 
   // ── Abort ──────────────────────────────────────────────────────────────
+
+  // What is waiting, and why. A queued prompt used to be invisible: the bubble
+  // appeared and nothing said the turn had not started yet.
+  app.get("/api/v1/queue", (req, res) => {
+    res.json({ items: turnQueue.list(workspace), depth: turnQueue.depth(workspace) });
+  });
+
+  app.delete("/api/v1/queue/:index", (req, res) => {
+    const index = Number(req.params.index);
+    if (!turnQueue.removeAt(workspace, index)) {
+      return res.status(404).json({ error: "no queued prompt at that index" });
+    }
+    broadcast({ type: "session_queued", ahead: turnQueue.depth(workspace), content: "Removed from the queue" });
+    res.json({ status: "removed", depth: turnQueue.depth(workspace) });
+  });
 
   app.post("/api/v1/abort", (req, res) => {
     // Three choices, three meanings: kill the turn, let it keep running while the
@@ -394,18 +411,37 @@ function registerApiRoutes(app) {
     // — detached — this prompt waits for it rather than being injected into it:
     // two turns would share one desktop and one history.
     const activeId = ensureActive();
+
+    // "This now" — Ctrl+Enter. A harness with a real channel is steered in place;
+    // a one-shot harness has to be stopped, because a second child on the same
+    // thread is two writers on one history. The message is carried across the
+    // restart by interruptLaunch, so your new instruction leads the next turn.
+    if (req.body.mode === "interrupt" && workspace.piProcess) {
+      if (canAnswerMidTurn(workspace)) {
+        console.log("[prompt] steer (in place)");
+        sendRpcPrompt(prompt);
+        broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
+        return res.json({ status: "steered", session_id: activeId });
+      }
+      console.log(`[prompt] interrupt: stopping pid ${workspace.piProcess.pid}, restarting with this message`);
+      workspace.interruptLaunch = prompt;
+      broadcast({ type: "agent_log", content: "[interrupt] Stopping the current turn — your message leads the next" });
+      workspace.piProcess.kill("SIGKILL");
+      return res.json({ status: "interrupted", session_id: activeId });
+    }
+
     if (workspace.piProcess && workspace.turnSession && workspace.turnSession !== activeId) {
-      workspace.turnQueue = workspace.turnQueue || [];
-      workspace.turnQueue.push({ prompt, sessionId: activeId });
+      const depth = turnQueue.enqueue(workspace, { prompt, sessionId: activeId });
+      broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
       broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
       broadcast({
         type: "session_queued",
         session_id: activeId,
-        ahead: workspace.turnQueue.length,
+        ahead: depth,
         content: `Queued behind the turn still running in ${workspace.turnSession}`,
       });
-      console.log(`[prompt] queued behind a detached turn (${workspace.turnQueue.length} waiting)`);
-      return res.status(202).json({ status: "queued", session_id: activeId, ahead: workspace.turnQueue.length });
+      console.log(`[prompt] queued behind a detached turn (${depth} waiting)`);
+      return res.status(202).json({ status: "queued", session_id: activeId, ahead: depth });
     }
 
     // A one-shot harness (codex) cannot receive a message mid-turn: its channel
@@ -413,17 +449,16 @@ function registerApiRoutes(app) {
     // history. Queue it and let the running turn drain it on exit — the prompt then
     // runs by itself instead of looking like a lost message until you retype it.
     if (workspace.piProcess && workspace.turnSession === activeId && !canAnswerMidTurn()) {
-      workspace.turnQueue = workspace.turnQueue || [];
-      workspace.turnQueue.push({ prompt, sessionId: activeId });
+      const depth = turnQueue.enqueue(workspace, { prompt, sessionId: activeId });
       broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
       broadcast({
         type: "session_queued",
         session_id: activeId,
-        ahead: workspace.turnQueue.length,
+        ahead: depth,
         content: `Queued — the agent is still working; this starts when the turn ends`,
       });
-      console.log(`[prompt] queued behind the running turn (${workspace.turnQueue.length} waiting)`);
-      return res.status(202).json({ status: "queued", session_id: activeId, ahead: workspace.turnQueue.length });
+      console.log(`[prompt] queued behind the running turn (${depth} waiting)`);
+      return res.status(202).json({ status: "queued", session_id: activeId, ahead: depth });
     }
 
     // Hypervisor is running — forward as a follow-up prompt.

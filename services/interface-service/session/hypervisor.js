@@ -312,6 +312,7 @@ function launchPiAgent(prompt) {
   // what the user named and can come back to, and it outlives both this turn and
   // any restart. Everything below is keyed on it rather than on a per-prompt id.
   const chatLog = require("./chat-log");
+const turnQueue = require("./queue");
   const sessionId = chatLog.ensureActive();
   const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
   workspace.currentSessionId = sessionId;
@@ -414,16 +415,25 @@ function launchPiAgent(prompt) {
         workspace.turnSession = null;
         workspace.turnStartedAt = null;
 
-        // Prompts typed while a detached turn held the machine start now — but
-        // only into the session the user is actually looking at.
-        const queue = workspace.turnQueue || [];
-        const next = queue.shift();
-        if (next) {
-          if (chatLog.ensureActive() === next.sessionId) {
-            broadcast({ type: "session_queued", session_id: next.sessionId, ahead: 0, started: true });
+        // "This now" outranks anything waiting: the user asked for this message to
+        // lead, not to be appended after the queue they were already impatient with.
+        const forced = workspace.interruptLaunch;
+        workspace.interruptLaunch = null;
+        if (forced) {
+          broadcast({ type: "agent_log", content: "[interrupt] Restarting the turn with your message" });
+          setTimeout(() => launchPiAgent(forced), 50);
+        } else {
+          // Prompts typed while a turn held the machine start now — but only into
+          // the session the user is actually looking at.
+          const next = turnQueue.drainFor(workspace, chatLog.ensureActive());
+          if (next) {
+            broadcast({
+              type: "session_queued",
+              session_id: next.sessionId,
+              ahead: turnQueue.depth(workspace),
+              started: true,
+            });
             setTimeout(() => launchPiAgent(next.prompt), 50);
-          } else {
-            queue.unshift(next);
           }
         }
         workspace.piProcess = null;

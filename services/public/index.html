@@ -446,6 +446,25 @@
       min-height: 34px; max-height: 200px;
     }
     #prompt-bar textarea:focus { outline: none; border-color: #555; }
+    /* Prompts waiting for the running turn. Quiet by design: it is a fact, not an
+       alarm — but it has to be visible, or a queued message looks like a lost one. */
+    #queue-strip {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 6px 12px; background: #151515; border-top: 1px solid #262626;
+      font-size: 11px; color: #8a8a8a;
+    }
+    #queue-strip .q-label { color: #f59e0b; text-transform: uppercase; letter-spacing: .06em; }
+    #queue-strip .qitem {
+      display: inline-flex; gap: 6px; align-items: center;
+      background: #1e1e1e; border: 1px solid #2e2e2e; border-radius: 10px;
+      padding: 2px 6px 2px 9px; max-width: 320px;
+    }
+    #queue-strip .qitem span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #queue-strip .qitem button {
+      background: none; border: none; color: #777; cursor: pointer; font-size: 13px;
+      line-height: 1; padding: 0 2px;
+    }
+    #queue-strip .qitem button:hover { color: #e0e0e0; }
 
     /* ─── Combo button ─── */
     .combo-btn {
@@ -658,6 +677,8 @@
           </div>
           <div id="deliverables-list"></div>
         </div>
+
+        <div id="queue-strip" hidden></div>
 
         <div id="prompt-bar">
           <span class="alert-label">Responding to agent</span>
@@ -1198,6 +1219,7 @@
     // have to look the same. Events only make it update sooner than the poll.
     const statusEl = document.querySelector('.status');
     let _working = false, _workingSince = 0, _workingSession = null, _workingTicker = null;
+    let _turnQueue = 0;
 
     function _mmss(ms) {
       const total = Math.max(0, Math.floor(ms / 1000));
@@ -1207,13 +1229,15 @@
     function _renderWorking() {
       if (!_working) return;
       const age = _workingSince ? _mmss(Date.now() - _workingSince) : '';
-      statusText.textContent = age ? `Working · ${age}` : 'Working…';
+      const waiting = _turnQueue > 0 ? ` · ${_turnQueue} queued` : '';
+      statusText.textContent = (age ? `Working · ${age}` : 'Working…') + waiting;
       // The window title is the surface you see without looking at the page, and in
       // a tiling WM it is often the only part of Fauxmarchy still on screen.
       document.title = age ? `● Fauxmarchy — working ${age}` : '● Fauxmarchy — working';
     }
 
-    function setWorking(on, since = 0, sessionName = null) {
+    function setWorking(on, since = 0, sessionName = null, queueDepth = 0) {
+      _turnQueue = queueDepth || 0;
       if (on) {
         _workingSince = since || _workingSince || 0;
         _workingSession = sessionName || _workingSession;
@@ -1235,6 +1259,39 @@
       _restoreStatus();
     }
 
+    // ─── What is waiting ───
+    // A queued prompt is a promise: it will run. Showing the queue is what separates
+    // "waiting its turn" from "the chat is broken again".
+    let _queueRendering = false;
+    async function refreshQueueStrip() {
+      if (_queueRendering) return;
+      _queueRendering = true;
+      const strip = document.getElementById('queue-strip');
+      try {
+        const res = await fetch('/api/v1/queue', { cache: 'no-store' });
+        if (!res.ok) return;
+        const { items } = await res.json();
+        if (!items || !items.length) { strip.hidden = true; strip.innerHTML = ''; return; }
+        strip.hidden = false;
+        strip.innerHTML = '<span class="q-label">queued</span>' + items.map(i =>
+          `<span class="qitem" title="Starts when the running turn ends"><span>${esc(i.preview)}</span>` +
+          `<button data-queue-index="${i.index}" title="Remove">&#215;</button></span>`
+        ).join('');
+      } catch (_) {
+        // Offline: leave the last known queue alone.
+      } finally {
+        _queueRendering = false;
+      }
+    }
+
+    document.getElementById('queue-strip').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-queue-index]');
+      if (!btn) return;
+      await fetch(`/api/v1/queue/${btn.dataset.queueIndex}`, { method: 'DELETE' }).catch(() => {});
+      refreshQueueStrip();
+      pollWorking();
+    });
+
     let _polling = false;
     async function pollWorking() {
       if (_polling) return;
@@ -1243,7 +1300,9 @@
         const res = await fetch('/api/v1/status', { cache: 'no-store' });
         if (!res.ok) return;
         const s = await res.json();
-        setWorking(s.working === true, s.since ? Date.parse(s.since) : 0, s.session_name);
+        const since = s.turn_since ? Date.parse(s.turn_since) : 0;
+        setWorking(s.working === true, since, s.turn_session_name, s.turn_queue || 0);
+        if ((s.turn_queue || 0) !== _turnQueue) refreshQueueStrip();
       } catch (_) {
         // Offline or restarting: leave the last known state alone rather than
         // claiming the agent stopped just because the page could not ask.
@@ -1362,7 +1421,13 @@
     comboMain.addEventListener('click', () => executeComboAction());
 
     document.getElementById('prompt-input').addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); executeComboAction(); }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        // Enter waits its turn; Ctrl/Cmd+Enter means "this now" — steer a harness
+        // that can be steered, otherwise stop the turn and let this message lead.
+        if (e.ctrlKey || e.metaKey) return sendPrompt('interrupt');
+        executeComboAction();
+      }
     });
 
     async function executeComboAction() {
@@ -1372,7 +1437,7 @@
       if (currentAction === 'compact') return doCompact();
     }
 
-    async function sendPrompt() {
+    async function sendPrompt(mode = 'send') {
       const input = document.getElementById('prompt-input');
       const prompt = input.value.trim();
       if (!prompt) return;
@@ -1416,13 +1481,21 @@
         const res = await fetch(`${apiBase()}/api/v1/prompt`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt }),
+          body: JSON.stringify({ prompt, mode }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         input.value = '';
         // The turn starts on the server, not in this handler: ask rather than assume.
+        if (data.status === 'queued') {
+          addLog(`Queued behind the running turn (${data.ahead} waiting)`, 'info');
+        } else if (data.status === 'interrupted') {
+          addLog('Interrupted the current turn — your message leads the next', 'info');
+        } else if (data.status === 'steered') {
+          addLog('Delivered into the running turn', 'info');
+        }
         pollWorking();
+        refreshQueueStrip();
       } catch (err) { addLog(`Prompt failed: ${err.message}`, 'error'); }
       finally { comboMain.disabled = false; }
     }
