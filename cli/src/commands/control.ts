@@ -7,6 +7,7 @@ import {
   pidfilePath, monitorSockPath,
 } from '../registry.js';
 import { mailKeySource, isPlausibleKey, installMailKeyCommand } from '../mailkey.js';
+import { vaultTokenSource, isPlausibleToken, installVaultTokenCommand } from '../vaultkey.js';
 import {
   isRunning, readPid, killPid, startVm, waitForShutdown,
   qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
@@ -44,6 +45,46 @@ function syncAgentEnv(name: string): boolean {
  * boot makes rebuild-survival a property of the start path rather than of where
  * the file happens to sit.
  */
+/**
+ * The broker token, same route as the mail key: host-owned, injected into tmpfs at
+ * every start. Without it the guest can ask the broker nothing, which is the safe
+ * failure — the agent gets one clear sentence instead of a credential.
+ */
+function injectVaultToken(name: string): void {
+  const source = vaultTokenSource();
+  if (!source) {
+    if (!isJsonMode()) {
+      process.stderr.write(
+        '  Vault: no broker token on this host (set FX_VAULT_TOKEN or place ~/.config/fauxmarchy/vault.token).\n' +
+        '         vault_use will report that it cannot ask for approval.\n',
+      );
+    }
+    return;
+  }
+
+  let text: string;
+  try {
+    text = fs.readFileSync(source, 'utf8').trim();
+  } catch (err) {
+    if (!isJsonMode()) process.stderr.write(`  Vault: could not read ${source} (${(err as Error).message}).\n`);
+    return;
+  }
+  if (!isPlausibleToken(text)) {
+    if (!isJsonMode()) {
+      process.stderr.write(`  Vault: ${source} does not look like one token (truncated, multi-line or pasted text); leaving the guest unchanged.\n`);
+    }
+    return;
+  }
+
+  const { ssh_port } = readAgentJson(name);
+  const result = sshRun(ssh_port, VM_USER, installVaultTokenCommand(), { silent: true, input: text + '\n' });
+  if (!result.ok && !isJsonMode()) {
+    process.stderr.write(`  Vault: could not install the broker token in the guest (${(result.output || 'ssh failed').trim()}).\n`);
+  } else if (result.ok && !isJsonMode()) {
+    process.stdout.write('  Vault: broker token installed in the guest.\n');
+  }
+}
+
 function injectMailKey(name: string): void {
   const source = mailKeySource();
   if (!source) {
@@ -143,6 +184,7 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
   }
 
   if (ok) injectMailKey(name);
+  if (ok) injectVaultToken(name);
 
   if (ok && fs.existsSync(agentEnvPath(name))) {
     syncAgentEnv(name);

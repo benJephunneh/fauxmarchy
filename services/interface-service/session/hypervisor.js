@@ -368,6 +368,7 @@ const turnQueue = require("./queue");
         "desktop-apps.ts",
         "record-state.ts",
         "mail.ts",
+        "vault.ts",
       ],
       systemPrompt: SYSTEM_PROMPT,
       prompt: effectivePrompt,

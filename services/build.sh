@@ -34,7 +34,7 @@ npx --yes esbuild interface-service/utils/html-to-markdown.js \
 
 echo "Bundling CDP utilities..."
 mkdir -p dist/interface-service/utils
-for util in cdp-eval.js cdp-input.js; do
+for util in cdp-eval.js cdp-input.js cdp-fill.js; do
     npx --yes esbuild "interface-service/utils/$util" \
         --bundle --platform=node --target=node22 \
         --outfile="dist/interface-service/utils/$util" \
