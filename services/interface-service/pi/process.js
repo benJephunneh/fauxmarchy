@@ -427,8 +427,18 @@ function launchOneShot(harness, {
 // resumes the same harness session.
 function sendAgentPrompt(prompt, sessionId) {
   const last = lastLaunch.get(sessionId);
-  if (!last || last.harness.persistent) return sendRpcPrompt(prompt);
-  return launchOneShot(last.harness, { ...last, prompt });
+  // No launch record means this process did not start a one-shot child we can
+  // resume — after a service restart, for instance. Returning through
+  // sendRpcPrompt here would call straight back into this function through the
+  // synthetic channel and throw RangeError, which surfaced as a prompt that
+  // appeared in the chat and was never answered.
+  if (!last) return false;
+  if (last.harness.persistent) {
+    sendRpcPrompt(prompt);
+    return true;
+  }
+  launchOneShot(last.harness, { ...last, prompt });
+  return true;
 }
 
 module.exports = {

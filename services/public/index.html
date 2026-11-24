@@ -56,6 +56,22 @@
     }
     .status-dot.connected { background: #22c55e; }
 
+    /* Working is a different fact from connected: the websocket can be fine while
+       no turn runs, and a turn can run while the page is reconnecting. Amber and
+       moving, so it reads at a glance from across the room. */
+    .status-dot.working {
+      background: #f59e0b;
+      animation: working-pulse 1.4s ease-in-out infinite;
+    }
+    @keyframes working-pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5); }
+      50% { opacity: 0.55; box-shadow: 0 0 0 4px rgba(245, 158, 11, 0); }
+    }
+    .status.working #status-text { color: #f59e0b; font-variant-numeric: tabular-nums; }
+    @media (prefers-reduced-motion: reduce) {
+      .status-dot.working { animation: none; }
+    }
+
     .header-actions { display: flex; align-items: center; gap: 12px; }
 
     #btn-config, #btn-upload {
@@ -1160,6 +1176,7 @@
     function setStatus(text, connected) {
       _statusBase = text;
       _statusConnected = !!connected;
+      if (_working) { _renderWorking(); return; }
       statusDot.className = `status-dot ${_statusConnected ? 'connected' : ''}`;
       statusText.textContent = _statusBase;
     }
@@ -1169,9 +1186,77 @@
     }
 
     function _restoreStatus() {
+      if (_working) { _renderWorking(); return; }
       statusDot.className = `status-dot ${_statusConnected ? 'connected' : ''}`;
       statusText.textContent = _statusBase;
     }
+
+    // ─── Working indicator ───
+    // Busy is a fact about the machine, so it is read from the service rather than
+    // inferred from the events this page happened to see. A reload mid-turn, a
+    // prompt queued behind another turn, or a turn started through the API all
+    // have to look the same. Events only make it update sooner than the poll.
+    const statusEl = document.querySelector('.status');
+    let _working = false, _workingSince = 0, _workingSession = null, _workingTicker = null;
+
+    function _mmss(ms) {
+      const total = Math.max(0, Math.floor(ms / 1000));
+      return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+    }
+
+    function _renderWorking() {
+      if (!_working) return;
+      const age = _workingSince ? _mmss(Date.now() - _workingSince) : '';
+      statusText.textContent = age ? `Working · ${age}` : 'Working…';
+      // The window title is the surface you see without looking at the page, and in
+      // a tiling WM it is often the only part of Fauxmarchy still on screen.
+      document.title = age ? `● Fauxmarchy — working ${age}` : '● Fauxmarchy — working';
+    }
+
+    function setWorking(on, since = 0, sessionName = null) {
+      if (on) {
+        _workingSince = since || _workingSince || 0;
+        _workingSession = sessionName || _workingSession;
+        if (!_working) {
+          _working = true;
+          statusEl.classList.add('working');
+          statusDot.classList.add('working');
+          if (!_workingTicker) _workingTicker = setInterval(_renderWorking, 1000);
+        }
+        _renderWorking();
+        return;
+      }
+      if (!_working) return;
+      _working = false;
+      if (_workingTicker) { clearInterval(_workingTicker); _workingTicker = null; }
+      statusEl.classList.remove('working');
+      statusDot.classList.remove('working');
+      document.title = 'Fauxmarchy';
+      _restoreStatus();
+    }
+
+    let _polling = false;
+    async function pollWorking() {
+      if (_polling) return;
+      _polling = true;
+      try {
+        const res = await fetch('/api/v1/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const s = await res.json();
+        setWorking(s.working === true, s.since ? Date.parse(s.since) : 0, s.session_name);
+      } catch (_) {
+        // Offline or restarting: leave the last known state alone rather than
+        // claiming the agent stopped just because the page could not ask.
+      } finally {
+        _polling = false;
+      }
+    }
+
+    // Three seconds is slow enough to cost nothing and fast enough that the
+    // indicator is never the reason you think a finished turn is still running.
+    setInterval(pollWorking, 3000);
+    pollWorking();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollWorking(); });
 
     // ─── Sidebar tabs ───
 
@@ -1297,11 +1382,28 @@
         input.value = '';
         comboMain.disabled = true;
         try {
-          await fetch(`${apiBase()}/api/v1/help-response`, {
+          const res = await fetch(`${apiBase()}/api/v1/help-response`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ requestId: pendingHelpRequestId, response: prompt }),
           });
+          // The question may be unanswerable (the harness has no channel, or the
+          // turn ended while you typed). Sending it as an ordinary prompt is what
+          // the words meant — an error message would leave you with a lost message.
+          if (!res.ok) {
+            pendingHelpRequestId = null;
+            dismissHelpBanner();
+            const fallback = await fetch(`${apiBase()}/api/v1/prompt`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prompt }),
+            });
+            if (!fallback.ok) {
+              const data = await fallback.json().catch(() => ({}));
+              throw new Error(data.error || `HTTP ${fallback.status}`);
+            }
+            pollWorking();
+          }
           addChatBubble(prompt, 'user', nowTs());
         } catch (err) { addLog(`Help response failed: ${err.message}`, 'error'); }
         finally { comboMain.disabled = false; dismissHelpBanner(); }
@@ -1319,6 +1421,8 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         input.value = '';
+        // The turn starts on the server, not in this handler: ask rather than assume.
+        pollWorking();
       } catch (err) { addLog(`Prompt failed: ${err.message}`, 'error'); }
       finally { comboMain.disabled = false; }
     }
@@ -1331,6 +1435,7 @@
       try {
         const res = await fetch(`${apiBase()}/api/v1/abort`, { method: 'POST' });
         const data = await res.json();
+        pollWorking();
         addLog(`Agent aborted: ${data.status}`, 'error');
         addChatAlert('Agent aborted by operator');
       } catch (err) { addLog(`Abort failed: ${err.message}`, 'error'); }
@@ -1477,6 +1582,10 @@
         try {
           const msg = JSON.parse(event.data);
 
+          // Turn boundaries flip the indicator immediately; the three-second poll
+          // is the net underneath, not the mechanism.
+          if (msg.type === 'agent_done' || msg.type === 'session_queued' || msg.type === 'agent_detached') pollWorking();
+
           // A detached turn keeps emitting while you read another session. Those
           // events belong to that session, not to the one on screen.
           if (msg.session_id && currentSessionId && msg.session_id !== currentSessionId) {
@@ -1486,6 +1595,7 @@
           }
 
           if (msg.type === 'connected') {
+            pollWorking();
             statusName = msg.name || 'agent';
             const statusLabel = msg.agent_status === 'running' ? 'Agent running'
               : msg.agent_status === 'done' ? `Agent done (exit ${msg.last_exit_code})`

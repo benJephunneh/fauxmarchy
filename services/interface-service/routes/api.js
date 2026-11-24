@@ -5,8 +5,10 @@ const { workspace, currentAgentStatus } = require("../workspace");
 const { broadcast } = require("../broadcast");
 const { clearPendingInterrupt } = require("../interrupt");
 const { runPromptPreflight } = require("../preflight");
-const { cleanupDesktop, sendRpcPrompt } = require("../pi/process");
+const { cleanupDesktop, sendRpcPrompt, sendAgentPrompt } = require("../pi/process");
 const { launchPiAgent, getTaskUsage } = require("../session/hypervisor");
+const { currentTurn } = require("../session/turn-status");
+const { canAnswerMidTurn } = require("../idle-detector");
 const { getProxyUsage, resetProxyUsage } = require("../llm-proxy");
 const {
   normalizePlanItems,
@@ -50,12 +52,23 @@ function registerApiRoutes(app) {
 
   // ── Agent status ───────────────────────────────────────────────────────
 
+  // `working` is separate from `agent_status` on purpose: the latter is "has a
+  // child ever been launched and did it exit", which stays true after a turn ends
+  // and is false during a detached turn in another session. The indicator needs
+  // "is a harness child running right now", read from the process itself so a
+  // reloaded page, a queued prompt and a turn started through the API agree.
   app.get("/api/v1/status", (_req, res) => {
+    const turn = currentTurn(workspace, Date.now(), getSession(workspace.turnSession)?.name || null);
     res.json({
       workspace_id: workspace.id,
       name: workspace.name,
       status: "running",
       agent_status: currentAgentStatus(),
+      working: turn.working,
+      turn_session: turn.session_id || null,
+      turn_session_name: turn.session_name || null,
+      turn_since: turn.since || null,
+      turn_elapsed_ms: turn.elapsed_ms ?? null,
       last_exit_code: workspace.lastExitCode,
       subagent_run: workspace.subagentRun
         ? {
@@ -123,6 +136,7 @@ function registerApiRoutes(app) {
     clearPendingInterrupt();
     if (workspace.turnSession) setStatus(workspace.turnSession, "idle");
     workspace.turnSession = null;
+    workspace.turnStartedAt = null;
     broadcast({ type: "agent_log", content: "[ABORTED] Agent killed by operator" });
     broadcast({ type: "agent_done", code: -1 });
     cleanupDesktop();
@@ -289,6 +303,7 @@ function registerApiRoutes(app) {
       console.log(`[session] Switching sessions — killing the running turn`);
       workspace.piProcess.kill("SIGKILL");
       setStatus(workspace.turnSession, "idle");
+      workspace.turnStartedAt = null;
       workspace.piProcess = null;
       workspace.piRpc = null;
       workspace.turnSession = null;
@@ -326,6 +341,10 @@ function registerApiRoutes(app) {
 
   app.post("/api/v1/prompt", async (req, res) => {
     const { prompt } = req.body;
+    // Every prompt logs its arrival and its outcome: a message that produces no
+    // line at all did not reach the service, which is a different bug from one
+    // that arrived and went nowhere.
+    console.log(`[prompt] received ${String(prompt || "").length} chars (session ${workspace.turnSession || "idle"})`);
     if (!prompt) return res.status(400).json({ error: "prompt is required" });
     // A harness that carries its own credentials (Codex, bound to a ChatGPT login)
     // has no use for an API key, and demanding one made a logged-in chat box refuse
@@ -342,7 +361,13 @@ function registerApiRoutes(app) {
 
     // If an agent has asked for help, this prompt is the user's response.
     if (workspace.pendingHelp) {
-      const responseRpc = workspace.pendingHelp.rpc || workspace.piRpc;
+      // Only a real stdin channel can carry an answer into a running turn. The
+      // synthetic one-shot channel has a no-op write(), so answering through it
+      // acknowledged the text and delivered nothing.
+      const channel = workspace.pendingHelp.rpc || workspace.piRpc;
+      const responseRpc = channel && typeof channel.write === "function" && !channel.__harnessChannel
+        ? channel
+        : null;
       if (responseRpc) {
         responseRpc.write(
           JSON.stringify({
@@ -379,6 +404,25 @@ function registerApiRoutes(app) {
         ahead: workspace.turnQueue.length,
         content: `Queued behind the turn still running in ${workspace.turnSession}`,
       });
+      console.log(`[prompt] queued behind a detached turn (${workspace.turnQueue.length} waiting)`);
+      return res.status(202).json({ status: "queued", session_id: activeId, ahead: workspace.turnQueue.length });
+    }
+
+    // A one-shot harness (codex) cannot receive a message mid-turn: its channel
+    // starts a *new* turn, which would put two children on the same thread and one
+    // history. Queue it and let the running turn drain it on exit — the prompt then
+    // runs by itself instead of looking like a lost message until you retype it.
+    if (workspace.piProcess && workspace.turnSession === activeId && !canAnswerMidTurn()) {
+      workspace.turnQueue = workspace.turnQueue || [];
+      workspace.turnQueue.push({ prompt, sessionId: activeId });
+      broadcast({ type: "chat_message", role: "user", content: prompt, session_id: activeId });
+      broadcast({
+        type: "session_queued",
+        session_id: activeId,
+        ahead: workspace.turnQueue.length,
+        content: `Queued — the agent is still working; this starts when the turn ends`,
+      });
+      console.log(`[prompt] queued behind the running turn (${workspace.turnQueue.length} waiting)`);
       return res.status(202).json({ status: "queued", session_id: activeId, ahead: workspace.turnQueue.length });
     }
 
@@ -422,6 +466,7 @@ function registerApiRoutes(app) {
       return res.json({ status: "plan_pending", workspace_id: workspace.id, requestId });
     }
 
+    console.log(`[prompt] launching a turn`);
     launchPiAgent(prompt);
     res.json({ status: "prompt_sent", workspace_id: workspace.id });
   });
@@ -529,8 +574,17 @@ function registerApiRoutes(app) {
           const loopDetect = require("../loop-detect");
           loopDetect.resetLoopDetector();
         }
-        if (response && workspace.piRpc) {
-          sendRpcPrompt(response);
+        // A nudge is a prompt, not a message into the running turn: one-shot
+        // harnesses (codex) cannot be written to mid-turn. Try the follow-up path
+        // first, and if there is no launch to resume — after a service restart,
+        // say — start a real turn instead of dropping the text on the floor.
+        if (response) {
+          const sid = workspace.currentSessionId || workspace.turnSession;
+          const followedUp = sid ? sendAgentPrompt(response, sid) : false;
+          if (!followedUp) {
+            console.log(`[idle] no resumable launch for ${sid || "this session"}; starting a turn`);
+            launchPiAgent(response);
+          }
           broadcast({
             type: "agent_log",
             content: `[${isLoop ? "loop nudge" : "idle nudge"}] Sent: ${response}`,
@@ -542,7 +596,13 @@ function registerApiRoutes(app) {
         return res.json({ status: "ok" });
       }
 
-      const responseRpc = workspace.pendingHelp.rpc || workspace.piRpc;
+      // Only a real stdin channel can carry an answer into a running turn. The
+      // synthetic one-shot channel has a no-op write(), so answering through it
+      // acknowledged the text and delivered nothing.
+      const channel = workspace.pendingHelp.rpc || workspace.piRpc;
+      const responseRpc = channel && typeof channel.write === "function" && !channel.__harnessChannel
+        ? channel
+        : null;
       if (responseRpc) {
         responseRpc.write(
           JSON.stringify({
@@ -555,9 +615,20 @@ function registerApiRoutes(app) {
         console.log(`[pi] Help response sent: ${response}`);
         return res.json({ status: "ok" });
       }
+      if (response) {
+        // Nothing to answer into: run the text as an ordinary prompt instead of
+        // failing the request. This is what the user's keystrokes meant.
+        workspace.pendingHelp = null;
+        broadcast({ type: "chat_message", content: response, role: "user" });
+        launchPiAgent(response);
+        return res.json({ status: "prompt_sent", workspace_id: workspace.id });
+      }
       return res.status(500).json({ error: "agent not running" });
     }
 
+    // A stale banner on the client is the common cause; say so, because the user
+    // otherwise sees their text vanish.
+    console.log(`[help] no pending request for ${requestId} — client has a stale banner`);
     return res.status(404).json({ error: "no pending help request with that id" });
   });
 

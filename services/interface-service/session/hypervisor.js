@@ -316,6 +316,9 @@ function launchPiAgent(prompt) {
   const harnessName = require("../config").settings.AGENT_HARNESS || "pi";
   workspace.currentSessionId = sessionId;
   workspace.turnSession = sessionId;
+  // The working indicator reads this: the turn exists while the child does, and
+  // the age of the turn is what makes "still working" believable after a minute.
+  workspace.turnStartedAt = Date.now();
   chatLog.setHarness(sessionId, harnessName);
   chatLog.setStatus(sessionId, "running");
   broadcast({ type: "agent_log", content: "Starting Pi agent (RPC mode)..." });
@@ -409,6 +412,7 @@ function launchPiAgent(prompt) {
         // clears, but only if it is still the session this turn belongs to.
         chatLog.setStatus(sessionId, "idle");
         workspace.turnSession = null;
+        workspace.turnStartedAt = null;
 
         // Prompts typed while a detached turn held the machine start now — but
         // only into the session the user is actually looking at.

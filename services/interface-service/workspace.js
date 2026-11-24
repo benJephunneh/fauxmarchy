@@ -16,6 +16,7 @@ const workspace = {
 
   // ── Hypervisor (main pi agent) ──
   piProcess: null,      // ChildProcess | null
+  turnStartedAt: null,  // epoch ms of the running turn, for the working indicator
   piRpc: null,          // piProcess.stdin | null — write JSON-lines to send RPC messages
 
   // ── Planning phase (plan-first mode) ──
