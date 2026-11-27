@@ -54,6 +54,20 @@ function print(items) {
 async function main(argv) {
   const [cmd, id] = argv;
   if (!cmd || cmd === "list") return print((await call("GET", "/list")).items);
+  if (cmd === "pubkey") {
+    // Read from the identity itself, so this works whether or not the broker is up:
+    // the phone pairs with a key, not with a running service.
+    const { ensureIdentity } = require("./sealed");
+    const file = process.env.FX_VAULT_IDENTITY
+      || require("node:path").join(require("node:os").homedir(), ".config/fauxmarchy/broker.agekey");
+    if (!require("node:fs").existsSync(file)) {
+      return console.error(`No identity at ${file}. Start the broker in sealed mode once, and it will make one.`);
+    }
+    const { publicKey } = ensureIdentity(file);
+    console.log(publicKey);
+    console.error("Type that into the phone as FX_BROKER_KEY. It is a public key; it protects nothing by itself.");
+    return;
+  }
   if (cmd === "approve" || cmd === "deny") {
     if (!id) return console.error(`usage: fx-vault ${cmd} <id>`);
     const out = await call("POST", `/${cmd}/${id}`);
@@ -84,7 +98,7 @@ async function main(argv) {
     }
   }
   console.error(`unknown command: ${cmd}`);
-  console.error("usage: fx-vault [list|approve <id>|deny <id>|watch]");
+  console.error("usage: fx-vault [list|approve <id>|deny <id>|watch|pubkey]");
   process.exit(2);
 }
 

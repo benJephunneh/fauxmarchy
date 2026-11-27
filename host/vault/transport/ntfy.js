@@ -35,7 +35,26 @@ function actionButton({ baseUrl, replyTopic, verb, id, code, token }) {
   };
 }
 
-function describe(req) {
+/**
+ * The trailer is for the phone app, not for the reader: one line, prefixed, at the
+ * bottom. It carries what a program needs (ids, the nonce it must seal with, the key
+ * to seal to) and nothing a human has to parse.
+ */
+function trailer(req, publicKey) {
+  // `path` is the pass entry name, not a secret; the phone needs it to find the entry
+  // without keeping its own copy of the host's account table.
+  const fields = { id: req.id, nonce: req.code, account: req.account };
+  if (req.passPath) fields.path = req.passPath;
+  if (req.origin) fields.origin = req.origin;
+  if (req.effect && req.effect.tool) {
+    fields.tool = req.effect.tool;
+    fields.argv = req.effect.argv || [];
+  }
+  if (publicKey) fields.to = publicKey;
+  return `fx:${JSON.stringify(fields)}`;
+}
+
+function describe(req, publicKey) {
   const argv = (req.effect && req.effect.argv) || [];
   return [
     `Account: ${req.account}`,
@@ -45,6 +64,8 @@ function describe(req) {
     "",
     // The agent's own words last, and labelled: they are context, not the decision.
     `It says: ${req.reason}`,
+    "",
+    trailer(req, publicKey),
   ].join("\n");
 }
 
@@ -105,50 +126,51 @@ function createNtfyTransport({
   let timer = null;
   let since = Date.now();
   let seen = new Set();
+  let lastBroker = null;
 
   return {
     /** Publish the question. Called by the broker as onRequest. */
-    async notify(req) {
+    async notify(req, broker) {
       const code = req.code;
       if (!code) throw new Error("no answer code on the request");
+      const live = broker || lastBroker;
+      const publicKey = live && typeof live.publicKey === "function" ? live.publicKey() : null;
+      const sealedOnly = live && typeof live.acceptsSealedOnly === "function" ? live.acceptsSealedOnly() : false;
+      // Deny stays a button: it fails closed, so a relay that forges it only wastes a
+      // request. Approve is absent in sealed mode, because a body the relay can write
+      // is not an authorization — the sealed box is.
+      const deny = actionButton({ baseUrl: base, replyTopic, verb: "deny", id: req.id, code, token: actionToken });
+      const actions = sealedOnly
+        ? [deny]
+        : [actionButton({ baseUrl: base, replyTopic, verb: "approve", id: req.id, code, token: actionToken }), deny];
       await doPublish({
         title: `Fauxmarchy: ${req.account}`,
-        message: describe(req),
+        message: describe(req, publicKey) + (sealedOnly ? "\n\nApprove from fx-approve on the phone (fingerprint)." : ""),
         priority: 4,
         tags: ["key"],
-        actions: [
-          actionButton({ baseUrl: base, replyTopic, verb: "approve", id: req.id, code, token: actionToken }),
-          actionButton({ baseUrl: base, replyTopic, verb: "deny", id: req.id, code, token: actionToken }),
-        ],
+        actions,
       });
       log(`[vault:ntfy] asked about ${req.account} (${req.id})`);
     },
 
     /** One polling pass. Exposed so tests (and `fx-vault watch`) can drive it. */
     async tick(broker) {
+      lastBroker = broker;
       const messages = await doPoll(since);
       for (const msg of messages) {
         if (seen.has(msg.at + msg.text)) continue;
         seen.add(msg.at + msg.text);
         if (msg.at > since) since = msg.at;
-        const m = msg.text.trim().match(/^(approve|deny)\s+([a-f0-9]{6,32})\s+([a-f0-9]{6,32})$/i);
-        if (!m) {
-          log(`[vault:ntfy] ignoring an answer it does not understand: ${msg.text.slice(0, 40)}`);
-          continue;
-        }
-        const [, verb, id, code] = m;
-        const expected = broker.codeFor(id);
-        if (!expected || expected !== code) {
-          log(`[vault:ntfy] answer for ${id} carried the wrong code — ignored`);
-          continue;
-        }
-        const out = broker.decide({ id, approve: verb.toLowerCase() === "approve", by: "ntfy" });
-        log(`[vault:ntfy] ${verb} ${id} → ${out.status === 200 ? out.body.state : out.error}`);
+        const out = await broker.acceptAnswer({ text: msg.text, by: "ntfy" });
+        const verb = String(msg.text).trim().split(/\s+/)[0];
+        const id = String(msg.text).trim().split(/\s+/)[1];
+        log(`[vault:ntfy] ${verb} ${id || ""} → ${out.status === 200 ? out.body.state : out.error}`);
       }
       return { since };
     },
 
     start(broker) {
+      lastBroker = broker;
       if (timer) return;
       timer = setInterval(() => {
         this.tick(broker).catch((err) => log(`[vault:ntfy] poll failed: ${err.message}`));

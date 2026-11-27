@@ -28,6 +28,7 @@ const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { effectDigest, sameDigest, shortDigest, normaliseOrigin } = require("./digest");
 const { createNtfyTransport } = require("./transport/ntfy");
+const sealed = require("./sealed");
 
 const HOME = os.homedir();
 const CONFIG_PATH = process.env.FX_VAULT_CONFIG || path.join(HOME, ".config/fauxmarchy/vault.json");
@@ -54,6 +55,11 @@ function loadConfig(file = CONFIG_PATH) {
     // Carried through unchanged: loadConfig validates accounts, but the transport is
     // the seam and its own module is the thing that knows what it needs.
     transport: raw.transport || null,
+    // "sealed" means the phone decrypts and the host holds no store key. It is the
+    // default whenever a phone transport is configured, because a plain "approve"
+    // is an authorization the relay itself could mint.
+    answerMode: raw.answer_mode || (raw.transport && raw.transport.type === "ntfy" ? "sealed" : "plain"),
+    sealedIdentity: raw.sealed_identity || path.join(HOME, ".config/fauxmarchy/broker.agekey"),
     accounts,
   };
 }
@@ -68,7 +74,19 @@ const newId = () => crypto.randomBytes(6).toString("hex");
  * `readSecret` is the only thing that touches `pass`; every test uses a fake, so
  * the tests never need a GPG key and the real path is one small function.
  */
-function createBroker({ config, readSecret, audit = () => {}, now = Date.now, onRequest = () => {} }) {
+function createBroker({
+  config,
+  readSecret,
+  audit = () => {},
+  now = Date.now,
+  onRequest = () => {},
+  // The phone flow. `required` means this broker will not accept an unsealed
+  // "approve": possession of the key (and a fingerprint) is the authorization,
+  // so an answer the relay could forge is not an answer.
+  sealedBox = null,
+  // Injected so tests do not need the age binary.
+  unseal = sealed.unsealBase64,
+}) {
   const requests = new Map(); // id -> request
 
   function expired(req) {
@@ -125,6 +143,7 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now, on
       const req = {
         id,
         account,
+        passPath: acct.path,
         origin: originValue,
         site: acct.site || site || null,
         purpose: purpose ? String(purpose).slice(0, 120) : null,
@@ -194,15 +213,93 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now, on
     },
 
     /** Humans only — served on the unix socket. */
-    decide({ id, approve, by = "local" }) {
+    decide({ id, approve, by = "local", secret = null }) {
       const { req, error, status } = findLive(id);
       if (error) return { error, status };
       if (req.state !== "pending") return { error: `request is ${req.state}`, status: 409 };
       req.state = approve ? "approved" : "denied";
       req.decidedBy = by;
-      if (approve) req.grantExpiresAt = now() + config.ttlSeconds * 1000;
-      audit({ event: approve ? "approved" : "denied", id, account: req.account, by });
+      if (approve) {
+        req.grantExpiresAt = now() + config.ttlSeconds * 1000;
+        // Held in memory only, and dropped on the single redemption that follows.
+        // A broker that persisted this would be a second password store with worse
+        // crypto than the one it was trying to avoid.
+        if (secret) req.secret = String(secret);
+      }
+      audit({
+        event: approve ? "approved" : "denied",
+        id,
+        account: req.account,
+        by,
+        delivered: Boolean(secret),
+      });
       return { status: 200, body: { id, state: req.state, redeem_by: req.grantExpiresAt } };
+    },
+
+    /**
+     * Turn one answer from a transport into a decision.
+     *
+     *     approve <id> <code>              the host will read pass itself
+     *     deny    <id> <code>              refuse
+     *     sealed  <id> <code> <base64>     the phone read it; here is the box
+     *
+     * Ids and codes are compared here, not in each transport, so a new transport
+     * cannot invent its own weaker rules.
+     */
+    async acceptAnswer({ text, by = "remote" }) {
+      const words = String(text || "").trim().split(/\s+/);
+      const verb = (words[0] || "").toLowerCase();
+      const id = words[1] || "";
+      const code = words[2] || "";
+
+      if (!["approve", "deny", "sealed"].includes(verb)) {
+        return { error: "not an answer I understand", status: 400 };
+      }
+      const expected = this.codeFor(id);
+      if (!expected) return { error: "no pending request with that id", status: 404 };
+      if (code !== expected) {
+        audit({ event: "wrong_code", id, by });
+        return { error: "wrong answer code", status: 403 };
+      }
+
+      if (verb === "deny") {
+        // A false denial fails closed, so it needs no sealed box — a relay that can
+        // read the topic can waste a request but cannot authorize one.
+        return this.decide({ id, approve: false, by });
+      }
+
+      if (verb === "approve") {
+        if (sealedBox && sealedBox.required) {
+          audit({ event: "unsealed_approve_refused", id, by });
+          return {
+            error: "this broker only accepts sealed answers — approve from the phone app, not from the relay",
+            status: 403,
+          };
+        }
+        return this.decide({ id, approve: true, by });
+      }
+
+      // verb === "sealed"
+      const blob = words.slice(3).join("");
+      let plaintext;
+      try {
+        plaintext = await unseal(sealedBox && sealedBox.identity, blob);
+      } catch (err) {
+        audit({ event: "unseal_failed", id, by, error: err.message });
+        return { error: `could not open the sealed answer: ${err.message}`, status: 400 };
+      }
+      const opened = sealed.unpackSecret(plaintext);
+      if (opened.error) {
+        audit({ event: "sealed_malformed", id, by });
+        return { error: opened.error, status: 400 };
+      }
+      if (opened.id !== id || opened.nonce !== code) {
+        // The box is genuine but belongs to another request, or was minted with a
+        // different nonce. Either way it is not an answer to this question.
+        audit({ event: "sealed_wrong_request", id, by, box_id: opened.id });
+        return { error: "this sealed answer belongs to a different request", status: 403 };
+      }
+      return this.decide({ id, approve: true, by, secret: opened.secret });
     },
 
     /**
@@ -246,17 +343,32 @@ function createBroker({ config, readSecret, audit = () => {}, now = Date.now, on
         return { error: "this is not the action that was approved", status: 403 };
       }
 
-      const acct = config.accounts[req.account];
-      let secret;
-      try {
-        secret = await readSecret(acct.path);
-      } catch (err) {
-        audit({ event: "read_failed", id, account: req.account, error: err.message });
-        return { error: `could not read ${acct.path}: ${err.message}`, status: 500 };
+      // A delivered secret wins: the phone already decrypted it, so this host has
+      // no reason to touch pass — and no key with which to.
+      let secret = req.secret || null;
+      delete req.secret;
+      if (!secret) {
+        const acct = config.accounts[req.account];
+        try {
+          secret = await readSecret(acct.path);
+        } catch (err) {
+          audit({ event: "read_failed", id, account: req.account, error: err.message });
+          return { error: `could not read ${acct.path}: ${err.message}`, status: 500 };
+        }
       }
       req.state = "used";
       audit({ event: "redeemed", id, account: req.account });
       return { status: 200, body: { id, account: req.account, secret } };
+    },
+
+    /** The key the phone seals to. Public by design; the phone pins it. */
+    publicKey() {
+      return sealedBox ? sealedBox.publicKey : null;
+    },
+
+    /** True when an unsealed "approve" will be refused. */
+    acceptsSealedOnly() {
+      return Boolean(sealedBox && sealedBox.required);
     },
 
     /** For transports. Never served on the guest listener. */
@@ -419,13 +531,29 @@ function start({ configPath, tokenPath, stateDir, log = console.log } = {}) {
       })
     : null;
 
+  // In sealed mode the host owns an age keypair and nothing else: it can open a box
+  // the phone addressed to it, and cannot read the password store at all.
+  let sealedBox = null;
+  if (config.answerMode === "sealed") {
+    if (!sealed.haveAge()) {
+      throw new Error(
+        "answer_mode is \"sealed\" but age is not installed — install it (pacman -S age) " +
+          "or set answer_mode to \"plain\" to let the host read pass itself",
+      );
+    }
+    const { identity, publicKey } = sealed.ensureIdentity(config.sealedIdentity);
+    sealedBox = { identity, publicKey, required: true };
+    log(`[vault] sealed answers on; host public key ${publicKey}`);
+  }
+
   const broker = createBroker({
     config,
+    sealedBox,
     readSecret: passReader(config.passCommand),
     audit: auditWriter(path.join(stateDir || STATE_DIR, "vault.log")),
     onRequest: (req) => {
       if (transport) {
-        transport.notify(req).catch((err) => log(`[vault] could not reach the phone: ${err.message}`));
+        transport.notify(req, broker).catch((err) => log(`[vault] could not reach the phone: ${err.message}`));
         return;
       }
       // Local-only: a desktop notification is the doorbell; fx-vault is the door.
