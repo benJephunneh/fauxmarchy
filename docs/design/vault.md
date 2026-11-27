@@ -87,6 +87,47 @@ pending one.
 The reason is human: a queue of five identical prompts teaches the reader to tap
 Approve without reading, and then the digest stops mattering.
 
+## Rule 6: the key lives where the finger is
+
+The desktop gate was never an approval — it was GPG unlocking the store so the *host*
+could decrypt. Two gates for one login, and the only knob on it is a cache TTL, which
+trades security for convenience in a straight line.
+
+So the host stops holding the key. In sealed mode:
+
+    asked:    { id, nonce, to: age1... }        published to the topic
+    phone:    fingerprint → decrypt → seal to `to` → POST "sealed <id> <nonce> <box>"
+    host:     age -d → one redemption → forgotten
+
+and an unsealed `approve` is refused, because a body the relay can write is not an
+authorization. Deny stays unsealed: it fails closed, so a forger can waste a request
+but cannot authorize one.
+
+    relay reads:  ciphertext, an account name, an effect, a digest
+    relay cannot: open the box, mint an approval, or replay one (ids and nonces are
+                  fresh, and a box names the request it was minted for)
+
+Verified against real `age` 1.3.2 with `pass_command` pointed at `/bin/false`, so the
+run would have failed if the host had tried to read the store:
+
+    request → published, no Approve button
+    unsealed approve   → state stays pending
+    box for another id → state stays pending
+    sealed answer      → approved, secret delivered
+    redeem             → exactly the phone's secret, 29 chars
+    redeem again       → 409
+    wrong effect       → 403 digest_mismatch
+    audit              → unsealed_approve_refused → sealed_wrong_request →
+                         approved(delivered) → redeemed → digest_mismatch
+
+## What this no longer costs
+
+- No TTL to tune: the fingerprint is per use, and nothing is cached.
+- No passphrase at the desktop: the host cannot read the store at all.
+- The phone is now the single holder of the agent path. Lose it and the agent stops
+  until you re-pair — your store is not lost, since GitHub has the ciphertext and the
+  desktop key still works.
+
 ## What this does not do
 
 - **It gates secrets, not capability.** Codex runs with passwordless sudo in the
@@ -96,14 +137,10 @@ Approve without reading, and then the digest stops mattering.
   hygiene against prompt injection, not a containment boundary against a machine the
   agent controls. Where a provider offers a scoped, expiring token, prefer it: the
   provider then enforces the blast radius, and a burned token is revocable.
-- **GPG is a second, unavoidable gate — but it is not an approval.** `pass show`
-  needs an unlocked key. The pinentry unlocks; the phone decides. With a cold cache
-  you meet both: fingerprint at the desktop, then the phone. `gpg-agent` caches after
-  the first unlock (default 10 minutes idle), so within that window an action costs
-  the phone prompt alone. Raising `default-cache-ttl` / `max-cache-ttl` makes the
-  unlock once per session. Anything that removes the unlock entirely — keeping the
-  passphrase in the broker's memory — is a deliberate trade: fewer prompts for a
-  password that no longer has one.
+- **The phone's GPG key is protected by the device, not by a passphrase.** The
+  fingerprint is a human gate in front of an app-sandboxed key, not a cryptographic
+  unlock of it. If that is not enough, protecting the key with a passphrase in Termux
+  is possible and costs one prompt per session there.
 
 ## Where the seams are
 
@@ -114,6 +151,8 @@ Approve without reading, and then the digest stops mattering.
     services/extensions/vault.ts    the agent's one tool
     services/extensions/vault-client.js  token from tmpfs, HTTP to 10.0.2.2
     services/interface-service/utils/cdp-fill.js  stdin secret → typed, origin-checked
+    host/vault/sealed.js            age keypair, box framing, nonce binding
+    phone/fx-approve                Termux: poll, fingerprint, decrypt, seal, post
 
 A phone transport other than ntfy is one file: publish a question, poll for an
 answer, call `decide()`. Telegram long polling, a Gmail reply thread, or a Tailscale
@@ -121,8 +160,9 @@ passkey page all fit that seam — the state machine does not know which one ans
 
 ## Open questions
 
-1. Should the broker hold the passphrase in memory for the session (one prompt
-   instead of two, at the cost of a standing unlock)?
-2. Do we want a second, non-ntfy phone transport for when a relay is unwanted?
+1. Do we want a second, non-ntfy phone transport for when a relay is unwanted — the
+   same three verbs over Tailscale instead of a push service?
+2. Should the notification carry a one-tap "open fx-approve" intent, so the phone
+   does not have to be polling in a terminal?
 3. Should run-now approvals (a queue item pulled forward) also be digest-bound? They
    currently carry the prompt text and no effect.

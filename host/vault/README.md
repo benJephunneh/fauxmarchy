@@ -62,6 +62,7 @@ stays short enough to read.
       "accounts": {
         "pandastack": { "path": "web/pandastack", "origin": "https://app.pandastack.io" }
       },
+      "answer_mode": "sealed",
       "transport": { "type": "ntfy", "base_url": "https://ntfy.example.invalid",
                      "topic": "fx-vault", "reply_topic": "fx-vault-reply",
                      "token": "REDACTED", "action_token": "REDACTED" }
@@ -72,24 +73,44 @@ stays short enough to read.
     head -c 32 /dev/urandom | base64 > ~/.config/fauxmarchy/vault.token
     chmod 600 ~/.config/fauxmarchy/vault.token
 
-    # 3. Run it as a user unit, so it shares your gpg-agent
+    # 3. age, if you will use sealed answers (the phone flow)
+    sudo pacman -S age
+
+    # 4. Run it as a user unit, so it shares your gpg-agent
     mkdir -p ~/.config/systemd/user
     cp host/vault/systemd/fx-vault.service ~/.config/systemd/user/
     systemctl --user daemon-reload && systemctl --user enable --now fx-vault
 
-    # 4. Ask for one thing, by hand, before letting an agent ask
+    # 5. Ask for one thing, by hand, before letting an agent ask
     fx-vault list
 
 `up` injects the token into the guest at `/run/fauxmarchy/vault.token`. Nothing is
 baked; a rebake cannot take the token away, and no image copy contains it.
 
-## The gpg question
+## Sealed answers: the phone holds the key
 
-`pass show` will open a pinentry on the host the first time after the agent's cache
-expires. That means the first request after a lapse costs your fingerprint at the
-desktop *and* the approval on your phone — two gates for one login. Options are laid
-out in `docs/design/vault.md`; the default is to keep both, because a broker that
-caches an unlocked key is a password manager with no password.
+The host reading `pass` means the host needs an unlocked GPG key, which means a
+pinentry at the desktop *and* an approval — two gates for one login, and the only way
+to soften it is a cache TTL, which trades security for convenience in a straight line.
+
+So the host stops decrypting. In `answer_mode: "sealed"` the broker owns an age
+keypair and nothing else:
+
+    phone:  fingerprint → git pull → pass show (decrypts there)
+            → age -r <host public key> → POST "sealed <id> <nonce> <box>"
+    host:   age -d -i broker.agekey → one redemption → forgotten
+    relay:  ciphertext
+
+An unsealed `approve` is **refused** in this mode, because a body the relay can write
+is not an authorization. `deny` stays unsealed: a false denial fails closed.
+
+Pair the phone with:
+
+    fx-vault pubkey
+
+That key is public; the phone pins it and refuses a request that names a different
+one. `age` is the only new dependency (`pacman -S age`), and the phone half lives in
+`phone/`.
 
 ## Adding an account
 
