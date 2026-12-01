@@ -135,6 +135,27 @@ theme, remove the `<link>` in `index.html`.
 ./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
 ```
 
+## Reaching a service inside the guest
+
+SSH (`2222`) and the desktop stream (`9800`) are forwarded to host loopback by
+QEMU's user networking at boot. A guest service on any other port can be exposed
+the same way, without an SSH tunnel, by listing host:guest pairs before the VM
+starts:
+
+```bash
+OPEN_COMPUTER_FORWARDS="38890:38886" ./open-computer up myagent
+# anything listening on the guest's 127.0.0.1:38886 is now on localhost:38890
+```
+
+Comma-separate more pairs (`3000:3000,5433:5432`). Forwards bind `127.0.0.1`
+only, exactly like SSH and the desktop stream, so nothing is reachable from the
+network. Invalid pairs are ignored with a warning, and the first mapping for a
+given host port wins. The forward exists for the lifetime of the VM: it is part
+of the QEMU command line, so changing it means stopping and starting the VM.
+
+Fauxmarchy does not know or care what listens on those ports — it only carries
+the traffic.
+
 ## Why the guest looks like Windows
 
 Omarchy's tiling isn't a setting on Hyprland, it's a *workspace mode*:
