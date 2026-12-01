@@ -66,6 +66,46 @@ export const SSH_PORT_BASE = 2222;
 export const VNC_DISPLAY_BASE = 10;
 export const APP_PORT_BASE = 9800;
 
+/**
+ * Extra guest ports to expose on host loopback, from
+ * `OPEN_COMPUTER_FORWARDS="<hostPort>:<guestPort>,..."` — e.g. `3000:3000` to
+ * reach a dev server running inside the guest. Same mechanism as the SSH and
+ * desktop forwards below (QEMU user-networking hostfwd, bound to 127.0.0.1);
+ * this knob exists so a guest service can be reached without an SSH tunnel.
+ *
+ * Nothing here knows what runs on those ports: the fork stays about the guest,
+ * and whatever the user installs in it is theirs to wire up.
+ */
+export function parseForwards(raw: string | undefined): Array<{ host: number; guest: number }> {
+  if (raw === undefined || raw.trim() === '') return [];
+  const forwards: Array<{ host: number; guest: number }> = [];
+  const taken = new Set<number>();
+  for (const entry of raw.split(',')) {
+    const match = /^(\d{1,5}):(\d{1,5})$/.exec(entry.trim());
+    if (match === null) {
+      if (entry.trim() !== '') {
+        console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (expected <hostPort>:<guestPort>)`);
+      }
+      continue;
+    }
+    const host = Number(match[1]);
+    const guest = Number(match[2]);
+    if (host < 1 || host > 65535 || guest < 1 || guest > 65535) {
+      console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (ports must be 1-65535)`);
+      continue;
+    }
+    if (taken.has(host)) {
+      console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (host port ${host} already forwarded)`);
+      continue;
+    }
+    taken.add(host);
+    forwards.push({ host, guest });
+  }
+  return forwards;
+}
+
+export const EXTRA_FORWARDS = parseForwards(process.env.OPEN_COMPUTER_FORWARDS);
+
 // ── Graphics ─────────────────────────────────────────────────────────────────
 // virgl is mandatory for a working Hyprland guest: plain virtio-gpu scans out
 // black and deadlocks wlr-screencopy. Failing loudly beats a black desktop.

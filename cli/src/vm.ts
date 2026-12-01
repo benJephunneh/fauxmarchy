@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, spawn } from 'child_process';
 import {
-  CPUS, RAM, UNPACKED_DIR, RENDER_NODE, VM_USER, VM_HOME, SERVICE_DIR,
+  CPUS, RAM, UNPACKED_DIR, RENDER_NODE, VM_USER, VM_HOME, SERVICE_DIR, EXTRA_FORWARDS,
   kernelPath, resolveQemuBinary, resolveQemuImgBinary,
 } from './config.js';
 import { sshRun } from './ssh.js';
@@ -76,6 +76,8 @@ export interface QemuArgsOptions {
   /** base64 tmpfiles payload from credentialPayload() */
   credential: string;
   appPort?: number;
+  /** Extra host:guest forwards; defaults to OPEN_COMPUTER_FORWARDS. */
+  extraForwards?: Array<{ host: number; guest: number }>;
   dev?: boolean;
   graphics?: Graphics;
   vncDisplay?: number;
@@ -136,6 +138,9 @@ export function buildQemuArgs(opts: QemuArgsOptions): string[] {
   let netdev = `user,id=net0,hostfwd=tcp:127.0.0.1:${sshPort}-:22`;
   if (appPort !== undefined) {
     netdev += `,hostfwd=tcp:127.0.0.1:${appPort}-:8080`;
+  }
+  for (const forward of opts.extraForwards ?? EXTRA_FORWARDS) {
+    netdev += `,hostfwd=tcp:127.0.0.1:${forward.host}-:${forward.guest}`;
   }
 
   const args: string[] = [

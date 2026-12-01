@@ -6,6 +6,7 @@ import * as path from 'path';
 import {
   buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
 } from './vm.js';
+import { parseForwards } from './config.js';
 
 // These lock in the three things that silently "work" while producing a
 // unusable guest: no virgl, no keyboard, and a guest disk booted through
@@ -118,4 +119,38 @@ test('qemu args: the home volume is a second disk, attached only when present', 
   const withHome = buildQemuArgs({ ...base, homeDisk: '/tmp/home.qcow2' }).join(' ');
   assert.match(withHome, /file=\/tmp\/home\.qcow2/);
   assert.match(withHome, /virtio-blk-pci,drive=d1/);
+});
+
+test('parseForwards: host:guest pairs, whitespace tolerated, invalid entries dropped', () => {
+  assert.deepEqual(parseForwards('3000:3000, 8081:80'), [
+    { host: 3000, guest: 3000 },
+    { host: 8081, guest: 80 },
+  ]);
+  assert.deepEqual(parseForwards(undefined), []);
+  assert.deepEqual(parseForwards('  '), []);
+  for (const bad of ['3000', '3000:', ':80', '0:1', '70000:1', 'a:b', '1:2:3']) {
+    assert.deepEqual(parseForwards(bad), [], bad);
+  }
+  // First mapping for a host port wins, so one port is never forwarded twice.
+  assert.deepEqual(parseForwards('4000:1,4000:2'), [{ host: 4000, guest: 1 }]);
+});
+
+test('buildQemuArgs: extra forwards ride on the same user-netdev, loopback only', () => {
+  const kernelDir = kernelFixture();
+  const args = buildQemuArgs({
+    disk: '/tmp/disk.qcow2',
+    sshPort: 2222,
+    appPort: 9800,
+    extraForwards: [{ host: 38890, guest: 38886 }],
+    pidFile: '/tmp/qemu.pid',
+    monitorSock: '/tmp/mon.sock',
+    credential: 'Zm9v',
+    graphics: 'none',
+    kernelDir,
+  });
+  const netdev = args[args.indexOf('-netdev') + 1];
+  assert.match(netdev, /hostfwd=tcp:127\.0\.0\.1:38890-:38886/);
+  assert.ok(!netdev.includes('0.0.0.0'), 'forwards must not listen beyond loopback');
+  // A second netdev would mean a second NIC; extra forwards must not create one.
+  assert.equal(args.filter((arg) => arg === '-netdev').length, 1);
 });
