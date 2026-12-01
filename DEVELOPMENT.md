@@ -153,6 +153,12 @@ network. Invalid pairs are ignored with a warning, and the first mapping for a
 given host port wins. The forward exists for the lifetime of the VM: it is part
 of the QEMU command line, so changing it means stopping and starting the VM.
 
+The forward delivers to the guest's network interface, not its loopback. A
+service that listens on `0.0.0.0` or on the guest's own address is reachable
+this way; one bound to `127.0.0.1` inside the guest is not, and still needs
+`ssh -L` (or a relay inside the guest). Check with `ss -ltn` in the guest before
+blaming the forward.
+
 Fauxmarchy does not know or care what listens on those ports — it only carries
 the traffic.
 
