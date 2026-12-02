@@ -43,8 +43,10 @@ interface CreateOptions {
   dev?: boolean;
   graphics?: 'gl' | 'vnc' | 'none';
   harness?: string;
-  /** An existing home volume to reuse: the system disk can be rebuilt under it. */
+  /** An existing home volume to reuse: the system disk can be rebuilt under it. Copies it. */
   home?: string;
+  /** An existing home volume to attach where it already lives: no copy. */
+  homeRef?: string;
 }
 
 /** Create an agent's overlay, key and record. Shared by `create` and `start`. */
@@ -61,7 +63,7 @@ function createAgent(name: string, opts: CreateOptions) {
   const index = nextIndex();
   fs.mkdirSync(dir, { recursive: true });
 
-  const harness = opts.harness ?? 'pi';
+  const harness = opts.harness ?? 'codex';
   if (!HARNESS_NAMES.includes(harness)) {
     jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
   }
@@ -74,7 +76,12 @@ function createAgent(name: string, opts: CreateOptions) {
   // login, the workspace and the plugin: the blocks that belong to the system
   // never touch this file.
   const homeDisk = `${dir}/home.qcow2`;
-  if (opts.home) {
+  if (opts.homeRef) {
+    // Attach a volume where it already lives: no copy, so a rebase costs a boot
+    // rather than 16 GB of writes. qemu's write lock keeps two running agents
+    // from sharing one, which is the safety a copy would have bought anyway.
+    if (!fs.existsSync(opts.homeRef)) jsonErr(`Home volume not found: ${opts.homeRef}`);
+  } else if (opts.home) {
     if (!fs.existsSync(opts.home)) jsonErr(`Home volume not found: ${opts.home}`);
     fs.copyFileSync(opts.home, homeDisk);
   } else if (!fs.existsSync(homeDisk)) {
@@ -85,7 +92,10 @@ function createAgent(name: string, opts: CreateOptions) {
 
   createAgentKey(dir);
 
-  const agent = writeAgentJson(name, index, harness);
+  let agent = writeAgentJson(name, index, harness);
+  if (opts.homeRef) {
+    agent = updateAgentJson(name, { home_disk: path.resolve(opts.homeRef) });
+  }
   writeHarnessEnv(name, harness);
   return agent;
 }
@@ -97,9 +107,10 @@ export function registerAgentCommands(program: Command): void {
     .option('--no-start', 'Create without starting')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
     .option('--graphics <mode>', 'gl | vnc | none', 'gl')
-    .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'pi')
-    .option('--home <path>', 'Reuse an existing home volume (keeps logins and files across a rebuild)')
-    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string; home?: string }) => {
+    .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'codex')
+    .option('--home <path>', 'Copy an existing home volume into the new agent')
+    .option('--home-ref <path>', 'Attach an existing home volume where it lives, without copying it')
+    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string; home?: string; homeRef?: string }) => {
       const agent = createAgent(name, opts);
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
@@ -188,7 +199,14 @@ export function registerAgentCommands(program: Command): void {
       if (fs.existsSync(home)) {
         if (opts.keepHome) {
           fs.mkdirSync(path.dirname(opts.keepHome), { recursive: true });
-          fs.copyFileSync(home, opts.keepHome);
+          try {
+            // Move, not copy: the agent is going away, so a rename is both
+            // correct and instant. A cross-device destination falls back to a
+            // copy, which the directory removal below then cleans up.
+            fs.renameSync(home, opts.keepHome);
+          } catch {
+            fs.copyFileSync(home, opts.keepHome);
+          }
           if (!isJsonMode()) info(`Home volume kept at ${opts.keepHome}`);
         } else if (!opts.force) {
           jsonErr(
@@ -204,6 +222,14 @@ export function registerAgentCommands(program: Command): void {
         if (!isJsonMode()) info(`Agent '${name}' is running — killing it first...`);
         killPid(pf);
         removeMonitorSock(monitorSockPath(name));
+      }
+
+      // A volume attached with --home-ref lives outside the agent directory.
+      // Destroying the agent must not touch it, and must say so — otherwise
+      // "destroyed" reads as "and its disks".
+      const record = readAgentJson(name);
+      if (record.home_disk && !path.resolve(record.home_disk).startsWith(agentDir(name) + path.sep)) {
+        if (!isJsonMode()) info(`Home volume left in place: ${record.home_disk}`);
       }
 
       fs.rmSync(agentDir(name), { recursive: true, force: true });
