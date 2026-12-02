@@ -5,7 +5,7 @@ import { Command } from 'commander';
 import { BASE_DISK, DISK_SIZE, HOME_DISK_SIZE, VM_USER, ROOT } from '../config.js';
 import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
-  updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath,
+  updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath, renameAgent,
 } from '../registry.js';
 import { isRunning, readPid, killPid, qemuImgCreate, qemuImgCreateHome, removeMonitorSock } from '../vm.js';
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
@@ -210,6 +210,29 @@ export function registerAgentCommands(program: Command): void {
 
       if (isJsonMode()) jsonOk({ name });
       else info(`Destroyed agent '${name}'.`);
+    });
+
+  program
+    .command('rename <name> <newName>')
+    .description("Rename an agent's directory and recorded paths; the guest itself is untouched")
+    .action((name: string, newName: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      // qemu.pid, the monitor socket and the qemu command line all embed the
+      // directory, so a live agent would keep pointing at a path that moved.
+      if (isRunning(pidfilePath(name))) {
+        jsonErr(`Agent '${name}' is running. Stop it first: open-computer down ${name}`);
+      }
+      try {
+        const renamed = renameAgent(name, newName);
+        if (isJsonMode()) {
+          jsonOk({ from: name, name: renamed.name, desktop_url: `http://localhost:${renamed.app_port}` });
+          return;
+        }
+        info(`Renamed '${name}' to '${renamed.name}'.`);
+        info(`  Guest unchanged — same hostname, same home volume, desktop still on port ${renamed.app_port}.`);
+      } catch (error) {
+        jsonErr(error instanceof Error ? error.message : String(error));
+      }
     });
 
   program

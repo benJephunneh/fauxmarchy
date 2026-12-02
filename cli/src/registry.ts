@@ -26,8 +26,11 @@ export interface AgentJson {
   created: string;
 }
 
-export function agentDir(name: string): string {
-  return path.join(AGENTS_DIR, name);
+/** Names become directory names, ssh labels and `open-computer <verb> <name>`. */
+export const AGENT_NAME = /^[a-zA-Z0-9_-]+$/;
+
+export function agentDir(name: string, base: string = AGENTS_DIR): string {
+  return path.join(base, name);
 }
 
 export function agentJsonPath(name: string): string {
@@ -98,6 +101,48 @@ export function updateAgentJson(name: string, patch: Partial<AgentJson>): AgentJ
   const current = readAgentJson(name);
   const next = { ...current, ...patch };
   fs.writeFileSync(agentJsonPath(name), JSON.stringify(next, null, 2) + '\n');
+  return next;
+}
+
+/** Every path recorded in agent.json is absolute and names the agent directory. */
+export function retargetAgentJson(agent: AgentJson, dir: string): AgentJson {
+  const move = (value: string | undefined): string | undefined =>
+    value === undefined ? undefined : path.join(dir, path.basename(value));
+  return {
+    ...agent,
+    name: path.basename(dir),
+    disk: path.join(dir, 'disk.qcow2'),
+    home_disk: move(agent.home_disk),
+    ssh_key: path.join(dir, 'id_ed25519'),
+  };
+}
+
+/**
+ * Rename an agent: move its directory and rewrite the absolute paths inside
+ * agent.json. The guest keeps its hostname and everything in its home volume;
+ * only the host-side name changes. The agent must already be stopped — the
+ * qemu process, its monitor socket and its pidfile all embed the old path.
+ */
+export function renameAgent(
+  oldName: string,
+  newName: string,
+  base: string = AGENTS_DIR,
+): AgentJson {
+  if (!AGENT_NAME.test(oldName) || !AGENT_NAME.test(newName)) {
+    throw new Error('Invalid name. Use alphanumeric, dash, underscore.');
+  }
+  const from = agentDir(oldName, base);
+  const to = agentDir(newName, base);
+  if (!fs.existsSync(path.join(from, 'agent.json'))) {
+    throw new Error(`Agent '${oldName}' not found.`);
+  }
+  if (fs.existsSync(to)) {
+    throw new Error(`Agent '${newName}' already exists.`);
+  }
+  fs.renameSync(from, to);
+  const agent = JSON.parse(fs.readFileSync(path.join(to, 'agent.json'), 'utf8')) as AgentJson;
+  const next = retargetAgentJson(agent, to);
+  fs.writeFileSync(path.join(to, 'agent.json'), JSON.stringify(next, null, 2) + '\n');
   return next;
 }
 
