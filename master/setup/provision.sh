@@ -106,16 +106,26 @@ log "Removing packages an agent guest never uses"
 #   noto-fonts-cjk         CJK faces; noto-fonts keeps the Latin set
 #   superwhisper-bin       host-side dictation, meaningless inside the guest
 #   qemu-user-static(-binfmt)  foreign-architecture emulation
-# A package something still depends on is logged and skipped, never forced: the
-# build must not fail because a future image grows a new dependency.
+# A package something still depends on is logged with pacman's own reason and
+# skipped, never forced: the build must not fail because a future image grows a
+# new dependency. Note the exact option set — `--quiet` is a *query* flag and
+# makes `pacman -R` exit with "invalid option", which is how this block first
+# shipped doing nothing at all.
 for pkg in libreoffice-fresh linux-omarchy-headers noto-fonts-cjk superwhisper-bin \
            qemu-user-static-binfmt qemu-user-static; do
   pacman -Qq "$pkg" >/dev/null 2>&1 || continue
-  if pacman -Rs --noconfirm --quiet "$pkg" >/dev/null 2>&1; then
+  if err=$(pacman -Rs --noconfirm "$pkg" 2>&1 >/dev/null); then
     log "  removed $pkg"
   else
-    log "  kept $pkg (something still depends on it)"
+    log "  kept $pkg: $(printf '%s' "$err" | head -1)"
   fi
+done
+
+# The block above must not be able to fail quietly again: a listed package that
+# survives is a bug in this script, so say so in the build output.
+for pkg in libreoffice-fresh linux-omarchy-headers noto-fonts-cjk superwhisper-bin \
+           qemu-user-static-binfmt qemu-user-static; do
+  pacman -Qq "$pkg" >/dev/null 2>&1 && log "  WARNING: $pkg is still installed"
 done
 
 log "Disabling Omarchy auto-update timers"
