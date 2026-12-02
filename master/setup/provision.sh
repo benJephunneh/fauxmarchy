@@ -62,6 +62,19 @@ pacman -S --needed --noconfirm --quiet \
   python python-gobject python-numpy at-spi2-core \
   chromium jq socat 2>&1 | tail -3
 
+log "Installing pnpm"
+# Node work in the guest uses pnpm. Installed with --prefix /usr so it lives in
+# the image and not in a home volume — the home volume is replaced per agent, and
+# anything installed into it at bake time is invisible afterwards.
+if command -v npm >/dev/null 2>&1; then
+  npm install -g --prefix /usr --silent pnpm@12 >/dev/null 2>&1 || true
+fi
+if command -v pnpm >/dev/null 2>&1; then
+  log "  pnpm $(pnpm --version 2>/dev/null || echo installed)"
+else
+  log "WARNING: pnpm install failed; npm remains the only package manager"
+fi
+
 # noVNC and websockify are AUR-only on Arch. Build them once here so every
 # agent overlay starts with a working stream instead of compiling at runtime.
 if ! command -v websockify >/dev/null 2>&1; then
