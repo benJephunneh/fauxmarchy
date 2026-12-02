@@ -278,6 +278,9 @@ export function registerAgentCommands(program: Command): void {
           const usage = opts.usage
             ? (() => {
                 const capacity = data.home_disk ? imageSize(data.home_disk) : null;
+                // Each agent has its own key; without this the ssh lookup uses
+                // whichever key was set last and reports no usage at all.
+                if (running) setSshKey(agentKeyPath(entry));
                 const used = running ? homeUsed(data.ssh_port, VM_USER) : null;
                 return { capacity, used, percent: usedPercent(used, capacity) };
               })()
