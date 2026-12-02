@@ -162,6 +162,28 @@ blaming the forward.
 Fauxmarchy does not know or care what listens on those ports — it only carries
 the traffic.
 
+## Clipboard between host and guest
+
+wayvnc has no cut-text support, so the desktop stream carries no clipboard. Both
+sides do have `wl-clipboard`, so `scripts/clipboard-sync.sh <agent>` keeps the two
+selections equal instead:
+
+```bash
+scripts/clipboard-sync.sh bb     # leave it running for the session
+```
+
+It polls once a second in each direction. Text copied on the host lands on the
+guest's **CLIPBOARD and PRIMARY** selections, which is what makes middle-click
+paste work inside the guest; text copied in the guest comes back the same way.
+Omarchy's own Super+C / Super+V bindings work as soon as the guest clipboard has
+the text, because they paste from the guest's selection, not from a protocol.
+
+Constraints worth knowing: text only, 1 MiB ceiling, nothing written to disk (the
+last value on each side lives in memory, so a clipboard password does not become
+a file). The push uses a temp file and `setsid -f` on the guest side, because
+`wl-copy` holds a selection by staying alive and would otherwise keep the ssh
+channel open forever.
+
 ## Why the guest looks like Windows
 
 Omarchy's tiling isn't a setting on Hyprland, it's a *workspace mode*:
