@@ -305,6 +305,13 @@ correct and does nothing.
 | `/desktop` returns 504 | websockify started before noVNC's files existed; `systemctl restart websockify` |
 | `Permission denied (publickey)` right after create | first boot restarts sshd; the CLI now waits for a real session |
 | `virgl is not yet migratable` on `savevm` | expected: snapshot-to-disk is impossible with a GPU-backed desktop |
+| `qemu-system-x86_64` dies with SIGSEGV, no guest error | known upstream bug in the GL teardown path: `libEGL_mesa → egl_cleanup → qemu_display_cleanup → qemu_cleanup`, seen on qemu 11.1.2 + Mesa 26.2.5 + virglrenderer 1.3.0 with amdgpu. Not OOM, not an Omarchy fault. `coredumpctl info` shows the stack; `qemu-img check` on the disks still passes. Use `--graphics vnc` for a run that must not hit the GL path |
+
+The GL teardown crash is worth reporting upstream (qemu/Mesa/virglrenderer) if you
+can reproduce it on demand, with the sanitized command line, those versions, the
+GPU model and the backtrace. An unclean exit can lose guest writes that were
+never flushed, so check the guest's journal after one before assuming a file is
+gone.
 
 ## First run
 
