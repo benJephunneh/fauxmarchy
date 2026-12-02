@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { spawnSync } from 'child_process';
 import { Command } from 'commander';
-import { VM_USER, SETUP_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable } from '../config.js';
+import { VM_USER, SETUP_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable, ROOT } from '../config.js';
 import {
   agentExists, readAgentJson, agentEnvPath, agentKeyPath, baseSignature,
   pidfilePath, monitorSockPath,
@@ -197,6 +198,43 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
 // ── Command registrations ────────────────────────────────────────────────────
 
 export function registerControlCommands(program: Command): void {
+  program
+    .command('open <name>')
+    .description("Open an agent's desktop — its own window by default, a browser tab with --browser")
+    .option('--browser', 'Open in the default browser instead of a Fauxmarchy window')
+    .action((name: string, opts: { browser?: boolean }) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      const agent = readAgentJson(name);
+      const url = `http://localhost:${agent.app_port}`;
+
+      // The window waits for the service before rendering, so a cold agent is
+      // started first rather than left looking at a blank page.
+      if (!isRunning(pidfilePath(name))) {
+        if (!isJsonMode()) info(`Agent '${name}' is stopped — starting it first.`);
+        if (!execUpCommand(name, { dev: false, graphics: 'gl' })) {
+          jsonErr(`Could not start '${name}'.`);
+        }
+      }
+
+      if (opts.browser) {
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+        const result = spawnSync(opener, [url], { stdio: 'ignore' });
+        if (result.error) jsonErr(`Could not open a browser: ${result.error.message}`);
+        if (isJsonMode()) jsonOk({ name, url, surface: 'browser' });
+        else info(`Opened ${url} in the browser.`);
+        return;
+      }
+
+      // Chromium app mode: no tabs, no address bar, its own WM_CLASS and a
+      // private profile, so it does not disturb the everyday browser.
+      const windowed = spawnSync(`${ROOT}/scripts/window.sh`, [name], { stdio: 'ignore' });
+      if (windowed.status !== 0) {
+        jsonErr(`scripts/window.sh failed. Open ${url} yourself, or use --browser.`);
+      }
+      if (isJsonMode()) jsonOk({ name, url, surface: 'window' });
+      else info(`Opened '${name}' in its own window (${url}).`);
+    });
+
   program
     .command('up <name>')
     .description('Start an agent')

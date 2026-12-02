@@ -62,11 +62,15 @@ fi
 PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app_port"])' "$STATE")"
 URL="http://localhost:$PORT"
 
-if ! for i in $(seq 1 25); do
-  curl -sf -o /dev/null --max-time 2 "$URL/api/v1/ping" && exit 0
+ready=0
+for i in $(seq 1 25); do
+  if curl -sf -o /dev/null --max-time 2 "$URL/api/v1/ping"; then ready=1; break; fi
   sleep 1
-done; then
-  echo "$AGENT is not answering on $URL after 25s — start it with: ./open-computer start $AGENT" >&2
+done
+# NOT `exit 0` inside the loop: that ends the whole script on the success path,
+# which is why the window stopped appearing and callers fell back to a tab.
+if [ "$ready" -ne 1 ]; then
+  echo "$AGENT is not answering on $URL after 25s — start it with: ./open-computer up $AGENT" >&2
   exit 1
 fi
 
