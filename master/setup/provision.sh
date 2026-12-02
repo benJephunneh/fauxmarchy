@@ -96,6 +96,28 @@ for t in snapper-timeline.timer snapper-cleanup.timer; do
   systemctl mask "$t" >/dev/null 2>&1 || true
 done
 
+log "Removing packages an agent guest never uses"
+# Each entry is a leaf the agent flow has no use for; -Rs also takes the
+# dependencies nothing else requires. Keep the list short and justified — a wrong
+# removal shows up a few boots later, in an image nobody rebuilt — and check a
+# change against a fresh image with `pacman -Rs --print`.
+#   libreoffice-fresh      office suite; the desktop is a work surface
+#   linux-omarchy-headers  only needed to build out-of-tree kernel modules
+#   noto-fonts-cjk         CJK faces; noto-fonts keeps the Latin set
+#   superwhisper-bin       host-side dictation, meaningless inside the guest
+#   qemu-user-static(-binfmt)  foreign-architecture emulation
+# A package something still depends on is logged and skipped, never forced: the
+# build must not fail because a future image grows a new dependency.
+for pkg in libreoffice-fresh linux-omarchy-headers noto-fonts-cjk superwhisper-bin \
+           qemu-user-static-binfmt qemu-user-static; do
+  pacman -Qq "$pkg" >/dev/null 2>&1 || continue
+  if pacman -Rs --noconfirm --quiet "$pkg" >/dev/null 2>&1; then
+    log "  removed $pkg"
+  else
+    log "  kept $pkg (something still depends on it)"
+  fi
+done
+
 log "Disabling Omarchy auto-update timers"
 for u in $(systemctl list-unit-files --no-legend 'omarchy*' 2>/dev/null \
              | awk '{print $1}' | grep -E 'update|upgrade' || true); do
