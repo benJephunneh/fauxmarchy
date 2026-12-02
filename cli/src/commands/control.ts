@@ -15,6 +15,7 @@ import {
 } from '../vm.js';
 import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
+import { imageSize, homeUsed, usedPercent, gib, parseSize } from '../volume.js';
 import type { Graphics } from '../vm.js';
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
@@ -233,6 +234,105 @@ export function registerControlCommands(program: Command): void {
       }
       if (isJsonMode()) jsonOk({ name, url, surface: 'window' });
       else info(`Opened '${name}' in its own window (${url}).`);
+    });
+
+  program
+    .command('usage <name>')
+    .description('Home volume capacity, used space and percentage')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+      const agent = readAgentJson(name);
+      if (!agent.home_disk) jsonErr(`Agent '${name}' has no separate home volume.`);
+      const capacity = imageSize(agent.home_disk);
+      const used = isRunning(pidfilePath(name)) ? homeUsed(agent.ssh_port, VM_USER) : null;
+      const percent = usedPercent(used, capacity);
+      if (isJsonMode()) {
+        jsonOk({ name, capacity, used, percent });
+        return;
+      }
+      const cap = capacity === null ? 'unknown' : `${gib(capacity)} GiB`;
+      if (used === null) {
+        const state = isRunning(pidfilePath(name)) ? 'running, but the guest did not answer' : 'not running';
+        info(`${name}: ${cap} capacity (${state} — no usage to report)`);
+        return;
+      }
+      info(`${name}: ${gib(used)} / ${cap} used (${percent}%)`);
+    });
+
+  program
+    .command('resize <name> <spec>')
+    .description('Change an agent home volume size — grow only (+1G, +4G, 24G)')
+    .action((name: string, spec: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+      const agent = readAgentJson(name);
+      const home = agent.home_disk;
+      if (!home) jsonErr(`Agent '${name}' has no separate home volume to resize.`);
+      const current = imageSize(home);
+      if (current === null) jsonErr(`Could not read the size of ${home}.`);
+
+      let target: number;
+      try {
+        target = parseSize(spec, current);
+      } catch (error) {
+        jsonErr(error instanceof Error ? error.message : String(error));
+      }
+
+      if (target === current) {
+        if (isJsonMode()) jsonOk({ name, capacity: target });
+        else info(`'${name}' is already ${gib(target)} GiB.`);
+        return;
+      }
+      if (target < current) {
+        // ext4 cannot shrink while mounted, and this volume is /home while the
+        // agent runs. Offline shrinking means qemu-nbd + fsck + resize2fs with
+        // root on the host; that is a deliberate operation, not a bar button.
+        jsonErr(
+          `Refusing to shrink '${name}' from ${gib(current)} to ${gib(target)} GiB.\n` +
+            'ext4 can only shrink while the filesystem is unmounted. Growing is supported online.',
+        );
+      }
+
+      const running = isRunning(pidfilePath(name));
+      if (running) {
+        // Hot growth: QEMU's monitor resizes the block device in place, then the
+        // guest grows ext4 online. No reboot, no downtime.
+        // HMP's size parser mis-reads a bare byte count at this magnitude
+        // ("Failed to grow the L1 table: File too large"); the `B` suffix passes
+        // the same number through intact.
+        const resized = spawnSync('socat', ['-', `UNIX-CONNECT:${monitorSockPath(name)}`], {
+          input: `block_resize d1 ${target}B\n`,
+          encoding: 'utf8',
+        });
+        // HMP echoes the command character by character, so "did it work" is
+        // judged by the image itself, not by a success line that may not exist.
+        const noise = `${resized.stdout ?? ''}${resized.stderr ?? ''}`.replace(/\r/g, '');
+        const failure = noise.split('\n').find((line) => /Error:/i.test(line));
+        if (resized.status !== 0 || failure !== undefined) {
+          jsonErr(`block_resize failed: ${(failure ?? noise.trim()).slice(0, 200)}`);
+        }
+        if (imageSize(home) !== target) {
+          jsonErr(`block_resize reported no error, but ${home} is still ${gib(imageSize(home) ?? 0)} GiB.`);
+        }
+      } else {
+        const grown = spawnSync('qemu-img', ['resize', home, String(target)], { encoding: 'utf8' });
+        if (grown.status !== 0) jsonErr(`qemu-img resize failed: ${grown.stderr.trim().slice(0, 200)}`);
+      }
+
+      // Either way the filesystem has to learn the device got bigger.
+      if (!running) {
+        if (!execUpCommand(name, { dev: false, graphics: 'gl' })) jsonErr(`Resized the image but could not start '${name}'.`);
+      }
+      const { ok, output } = sshRun(agent.ssh_port, VM_USER, 'sudo -n resize2fs /dev/disk/by-label/oc-home', { silent: true });
+      if (!ok) jsonErr(`resize2fs failed: ${String(output).trim().slice(0, 200)}`);
+
+      const used = homeUsed(agent.ssh_port, VM_USER);
+      if (isJsonMode()) {
+        jsonOk({ name, capacity: target, used, percent: usedPercent(used, target) });
+        return;
+      }
+      info(`'${name}' home volume is now ${gib(target)} GiB${used === null ? '' : ` (${gib(used)} GiB used)`}.`);
     });
 
   program

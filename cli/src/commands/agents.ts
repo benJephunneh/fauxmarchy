@@ -11,6 +11,7 @@ import { isRunning, readPid, killPid, qemuImgCreate, qemuImgCreateHome, removeMo
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand } from './control.js';
+import { imageSize, homeUsed, usedPercent } from '../volume.js';
 
 function createAgentKey(dir: string): void {
   const key = `${dir}/id_ed25519`;
@@ -264,7 +265,8 @@ export function registerAgentCommands(program: Command): void {
   program
     .command('list')
     .description('List all agents and their status')
-    .action(() => {
+    .option('--usage', 'Include home volume capacity and used space (asks each running guest)')
+    .action((opts: { usage?: boolean }) => {
       const names = listAgents();
 
       if (isJsonMode()) {
@@ -273,6 +275,13 @@ export function registerAgentCommands(program: Command): void {
           const pf = pidfilePath(entry);
           const running = isRunning(pf);
           const pid = running ? readPid(pf) : undefined;
+          const usage = opts.usage
+            ? (() => {
+                const capacity = data.home_disk ? imageSize(data.home_disk) : null;
+                const used = running ? homeUsed(data.ssh_port, VM_USER) : null;
+                return { capacity, used, percent: usedPercent(used, capacity) };
+              })()
+            : undefined;
           return {
             name: data.name,
             status: running ? 'running' : 'stopped',
@@ -282,6 +291,7 @@ export function registerAgentCommands(program: Command): void {
             desktop_url: `http://localhost:${data.app_port}`,
             created: data.created,
             ...(pid !== null && pid !== undefined ? { pid } : {}),
+            ...(usage ? { usage } : {}),
           };
         });
         jsonOk({ agents });
