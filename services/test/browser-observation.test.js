@@ -65,6 +65,21 @@ test("labels identify controls without reading editable content", () => {
   assert.equal(harvest.safeLabel("Stored password"), "(sensitive control)");
 });
 
+test("ordinary control labels remain usable while sensitive metadata is redacted", () => {
+  const action = fakeElement("BUTTON", { "aria-label": "Open password manager" }, {
+    innerText: "Open password manager",
+  });
+  const marked = fakeElement("INPUT", {
+    type: "text",
+    "data-sensitive": "",
+    placeholder: "synthetic-metadata-canary",
+  });
+
+  assert.equal(harvest.getLabel(action), "Open password manager");
+  assert.doesNotMatch(harvest.getLabel(marked), /synthetic-metadata-canary/);
+  assert.match(harvest.getLabel(marked), /redacted sensitive text/);
+});
+
 test("empty sensitive markers are protected by presence", () => {
   const marked = fakeElement("P", { "data-sensitive": "" });
   const secretMarked = fakeElement("P", { "data-secret": "" });
@@ -81,4 +96,10 @@ test("typing and text extraction do not contain the old readback paths", () => {
   assert.doesNotMatch(browserAgent, /el\.value\?\.slice/);
   assert.match(browserAgent, /safeText\(el\)/);
   assert.match(browserAgent, /typed into .*selected field/);
+
+  const cdpFill = fs.readFileSync(
+    path.join(__dirname, "../interface-service/utils/cdp-fill.js"),
+    "utf8",
+  );
+  assert.match(cdpFill, /page\.targetId \|\| page\.id/);
 });

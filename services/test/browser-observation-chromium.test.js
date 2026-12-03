@@ -24,6 +24,8 @@ const CANARIES = [
   "DOM_CANARY_LINK_CHILD",
   "DOM_CANARY_PASSWORD_VALUE",
   "DOM_CANARY_TEXTAREA_VALUE",
+  "DOM_CANARY_METADATA",
+  "DOM_CANARY_SELECTED_OPTION",
 ];
 
 function listen(server) {
@@ -125,6 +127,9 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
       <label for="field">label-before <span data-sensitive="">${CANARIES[2]}</span> label-after</label>
       <input id="field" type="text" value="${CANARIES[5]}" />
       <button id="button"><span data-sensitive="">${CANARIES[3]}</span><span>ordinary-button</span></button>
+      <button id="password-action" aria-label="Open password manager">Open password manager</button>
+      <input id="marked-field" type="text" data-sensitive="" placeholder="${CANARIES[7]}" />
+      <select id="marked-select" data-sensitive=""><option selected>${CANARIES[8]}</option></select>
       <a id="link" href="#"><span data-sensitive="">${CANARIES[4]}</span><span>ordinary-link</span></a>
       <textarea>${CANARIES[6]}</textarea>
       <section data-sensitive=""><p id="nested-descendant">${CANARIES[1]}</p></section>
@@ -191,6 +196,7 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
       "label-before",
       "label-after",
       "ordinary-button",
+      "Open password manager",
       "ordinary-link",
     ]) {
       assert.equal(state.includes(ordinary), true, `ordinary sibling text was lost: ${ordinary}; state=${sanitizedState}`);
@@ -198,6 +204,7 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
     assert.equal(state.includes("[redacted sensitive text]"), true, "redaction marker was absent");
     assert.equal(state.includes("type=text filled"), true, "ordinary input metadata was lost");
     assert.equal(state.includes("type=password"), false, "fixture did not include password metadata");
+    assert.equal(state.includes("Open password manager"), true, "ordinary control label was lost");
 
     const pageRead = await evaluate(cdp, `(function() {
       ${SAFE_TEXT_HELPER}
@@ -213,6 +220,7 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
     assert.equal(read.main.includes("ordinary-before"), true, "page-read lost ordinary prefix");
     assert.equal(read.main.includes("ordinary-after"), true, "page-read lost ordinary suffix");
     assert.equal(read.main.includes("ordinary-button"), true, "page-read lost ordinary button text");
+    assert.equal(read.main.includes("Open password manager"), true, "page-read lost ordinary control label");
     assert.equal(read.descendant.includes("[redacted sensitive text]"), true, "marked ancestor was not inherited");
   } finally {
     cdp?.close();
