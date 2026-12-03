@@ -19,6 +19,17 @@ import { jsonErr, info } from '../output.js';
 const BASE_SSH_PORT = SSH_PORT_BASE - 1;
 const BASE_APP_PORT = APP_PORT_BASE - 1;
 
+// Keep the upload and in-guest verification lists coupled. These helpers are
+// read at tool-use time, long after the bundle was produced; omitting one here
+// makes a successful bake fail only when that capability is first used.
+export const SUPPORTING_UTILS = [
+  'cdp-eval.js',
+  'cdp-input.js',
+  'cdp-fill.js',
+  'browser-harvest.js',
+  'html-to-markdown.js',
+] as const;
+
 export function registerBuildCommand(program: Command): void {
   program
     .command('build')
@@ -127,7 +138,7 @@ export function registerBuildCommand(program: Command): void {
       const utilsDir = '/opt/open-computer/interface-service/utils';
       const mk = sshRun(BASE_SSH_PORT, VM_USER, `sudo mkdir -p ${utilsDir}`);
       if (!mk.ok) jsonErr(`Could not create ${utilsDir} in the guest`);
-      for (const f of ['cdp-eval.js', 'cdp-input.js', 'browser-harvest.js', 'html-to-markdown.js']) {
+      for (const f of SUPPORTING_UTILS) {
         const src = path.join(SERVICE_DIR, 'dist', 'interface-service', 'utils', f);
         if (!fs.existsSync(src)) jsonErr(`Bundled helper missing: ${src}`);
         scpTo(BASE_SSH_PORT, VM_USER, src, `/tmp/${f}`);
@@ -269,10 +280,7 @@ WantedBy=multi-user.target`;
         '/opt/open-computer/start-service.sh',
         '/opt/open-computer/public/index.html',
         '/opt/open-computer/public/theme-omarchy.css',
-        `${utilsDir}/cdp-eval.js`,
-        `${utilsDir}/cdp-input.js`,
-        `${utilsDir}/browser-harvest.js`,
-        `${utilsDir}/html-to-markdown.js`,
+        ...SUPPORTING_UTILS.map((f) => `${utilsDir}/${f}`),
       ];
       const check = sshRun(BASE_SSH_PORT, VM_USER,
         `for f in ${required.join(' ')}; do [ -f "$f" ] || echo "MISSING $f"; done; true`,
