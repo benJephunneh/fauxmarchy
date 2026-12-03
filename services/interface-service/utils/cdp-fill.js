@@ -85,7 +85,11 @@ async function main() {
     : pages.filter((p) => p.type === "page")[0];
   if (!page) throw new Error(`no browser page${targetUrl ? ` matching ${targetUrl}` : ""}`);
 
-  const { targetId } = page;
+  // /json/list calls this field `id`; Target.getTargets calls the equivalent
+  // field `targetId`. Accept both shapes so the helper works with Chromium's
+  // page-list endpoint instead of sending an undefined target id.
+  const targetId = page.targetId || page.id;
+  if (!targetId) throw new Error("browser page has no target id");
   const { sessionId } = await cdpSend(browser, "Target.attachToTarget", { targetId, flatten: true });
 
   try {

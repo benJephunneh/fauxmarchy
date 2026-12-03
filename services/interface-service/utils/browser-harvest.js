@@ -9,6 +9,8 @@
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH', 'META', 'LINK', 'BR', 'HR']);
   const SENSITIVE_HINT = /\b(?:password|passcode|secret|token|credential|api[\s_-]?key|private[\s_-]?key|readback|revealed)\b/i;
   const SENSITIVE_TEXT = '[redacted sensitive text]';
+  const ORDINARY_CONTROL_TAGS = new Set(['A', 'BUTTON', 'DETAILS', 'SUMMARY']);
+  const ORDINARY_CONTROL_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option']);
 
   function attribute(el, name) {
     try {
@@ -32,6 +34,13 @@
     return Boolean(el && (el.isContentEditable || attribute(el, 'contenteditable').toLowerCase() === 'true'));
   }
 
+  function isOrdinaryControl(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (ORDINARY_CONTROL_TAGS.has(tag)) return true;
+    return ORDINARY_CONTROL_ROLES.has(attribute(el, 'role').toLowerCase());
+  }
+
   // This is deliberately a small policy for explicit credential-bearing controls
   // and markers. It is not a generic secret detector; arbitrary page text remains
   // outside the guarantee of the ordinary browser tools.
@@ -41,7 +50,25 @@
     const type = attribute(el, 'type').toLowerCase();
     if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA' || isContentEditable(el)) return true;
     if (hasAttribute(el, 'data-sensitive') || hasAttribute(el, 'data-secret')) return true;
+    // A button labelled "Open password manager" is an ordinary control, not a
+    // credential-bearing subtree. Its descendants still inherit sensitivity when
+    // they carry an explicit marker of their own.
+    if (isOrdinaryControl(el)) return false;
     return ['id', 'name', 'aria-label', 'autocomplete'].some((name) => SENSITIVE_HINT.test(attribute(el, name)));
+  }
+
+  function hasSensitiveMetadata(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    const type = attribute(el, 'type').toLowerCase();
+    if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA') return true;
+    if (hasAttribute(el, 'data-sensitive') || hasAttribute(el, 'data-secret')) return true;
+    return ['id', 'name', 'aria-label', 'autocomplete'].some((name) => SENSITIVE_HINT.test(attribute(el, name)));
+  }
+
+  function metadata(el, name) {
+    const value = attribute(el, name);
+    return value && hasSensitiveMetadata(el) ? SENSITIVE_TEXT : value;
   }
 
   function hasSensitiveAncestor(el) {
@@ -110,7 +137,7 @@
     }
 
     if (isContentEditable(el)) {
-      return safeLabel(attribute(el, 'aria-label') || attribute(el, 'title') || attribute(el, 'name')) || '(editable content)';
+      return safeLabel(metadata(el, 'aria-label') || metadata(el, 'title') || metadata(el, 'name')) || '(editable content)';
     }
 
     // Never use editable content as a control label. For other controls, visible
@@ -120,10 +147,10 @@
       ? (isSensitiveElement(el) ? SENSITIVE_TEXT : ariaLabel)
       : '') ||
       (tag !== 'INPUT' && tag !== 'TEXTAREA' ? safeTextContent(el) : '') ||
-      attribute(el, 'placeholder') ||
-      attribute(el, 'title') ||
-      attribute(el, 'alt') ||
-      attribute(el, 'name') ||
+      metadata(el, 'placeholder') ||
+      metadata(el, 'title') ||
+      metadata(el, 'alt') ||
+      metadata(el, 'name') ||
       '';
     return (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
       ? safeLabel(value)
@@ -144,7 +171,7 @@
       return state;
     }
     if (tag === 'SELECT') {
-      const selected = el.options?.[el.selectedIndex]?.text || '';
+      const selected = safeTextContent(el.options?.[el.selectedIndex]) || '';
       return `selected="${safeLabel(selected)}"`;
     }
     return '';
@@ -152,7 +179,7 @@
 
   // Keep the injected script testable without changing its browser behaviour.
   if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
-    module.exports = { getInputState, getLabel, isSensitiveElement, safeLabel };
+    module.exports = { getInputState, getLabel, isSensitiveElement, safeLabel, safeTextContent };
     return;
   }
 
