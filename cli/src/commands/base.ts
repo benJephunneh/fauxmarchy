@@ -9,12 +9,12 @@ import {
   kernelFilesPresent, renderNodeAvailable, RENDER_NODE,
 } from '../config.js';
 import {
-  isRunning, readPid, killPid, startVm, waitForShutdown,
+  inspectVm, killPid, startVm, waitForShutdown,
   qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
 } from '../vm.js';
 import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
-import { basePidfile, baseMonitorSock, listAgents, pidfilePath } from '../registry.js';
+import { basePidfile, baseMonitorSock, listAgents, readAgentJson, pidfilePath } from '../registry.js';
 
 const BASE_SSH_PORT = SSH_PORT_BASE - 1;
 const BASE_APP_PORT = APP_PORT_BASE - 1;
@@ -240,11 +240,21 @@ export function registerBaseCommand(program: Command): void {
       info(`=== Starting base image (SSH :${BASE_SSH_PORT}) ===`);
       // Overlays take a read lock on the backing file, so QEMU refuses a
       // writable base image while any agent is up. Say which ones.
-      const running = listAgents().filter((n) => isRunning(pidfilePath(n)));
+      const unresolved = listAgents().filter((n) => {
+        const agent = readAgentJson(n);
+        return inspectVm({ pidFile: pidfilePath(n), disk: agent.disk }).state === 'unknown';
+      });
+      if (unresolved.length > 0) {
+        jsonErr(`Cannot start the base image while agent state is unresolved: ${unresolved.join(', ')}`);
+      }
+      const running = listAgents().filter((n) => {
+        const agent = readAgentJson(n);
+        return inspectVm({ pidFile: pidfilePath(n), disk: agent.disk }).state === 'running';
+      });
       if (running.length > 0) {
         jsonErr(`Stop these agents first, their overlays lock the base image: ${running.join(', ')}`);
       }
-      startVm({
+      if (!startVm({
         disk: BASE_DISK,
         sshPort: BASE_SSH_PORT,
         appPort: BASE_APP_PORT,
@@ -252,7 +262,9 @@ export function registerBaseCommand(program: Command): void {
         monitorSock: baseMonitorSock(),
         credential: baseCredential(),
         graphics: opts.graphics,
-      });
+      })) {
+        jsonErr('Could not start the base image.');
+      }
     });
 
   base
@@ -277,14 +289,18 @@ export function registerBaseCommand(program: Command): void {
       const pf = basePidfile();
       const sock = baseMonitorSock();
       const before = fileSize(BASE_DISK);
+      const vm = inspectVm({ pidFile: pf, disk: BASE_DISK, monitorSock: sock });
+      if (vm.state === 'unknown') jsonErr(`Cannot compact the base image safely: ${vm.detail}`);
 
-      if (isRunning(pf)) {
+      if (vm.state === 'running') {
         info('=== Zeroing free space inside the guest ===');
         sshRun(BASE_SSH_PORT, VM_USER,
           'sudo fstrim -av 2>/dev/null || (sudo dd if=/dev/zero of=/tmp/zero bs=1M 2>/dev/null; sudo rm -f /tmp/zero)',
           { silent: true });
         info('  Shutting down...');
-        waitForShutdown(pf, sock, BASE_SSH_PORT);
+        if (!waitForShutdown(pf, sock, BASE_SSH_PORT)) {
+          jsonErr('Could not verify base-image shutdown; refusing to compact its disk.');
+        }
       } else {
         info('Base image is not running — compacting offline.');
       }
@@ -307,12 +323,19 @@ export function registerBaseCommand(program: Command): void {
     .action(() => {
       ensureBaseKey();
       const pf = basePidfile();
-      if (!isRunning(pf)) {
+      const vm = inspectVm({ pidFile: pf, disk: BASE_DISK, monitorSock: baseMonitorSock() });
+      if (vm.state === 'unknown') {
+        jsonErr(`Cannot shut down the base image safely: ${vm.detail}`);
+      }
+      if (vm.state !== 'running') {
         info('Base image is not running.');
-        fs.rmSync(pf, { force: true });
+        if (vm.stalePidfile) fs.rmSync(pf, { force: true });
+        removeMonitorSock(baseMonitorSock());
         return;
       }
-      waitForShutdown(pf, baseMonitorSock(), BASE_SSH_PORT);
+      if (!waitForShutdown(pf, baseMonitorSock(), BASE_SSH_PORT)) {
+        jsonErr('Could not verify base-image shutdown; tracking metadata was retained.');
+      }
     });
 
   base
@@ -320,12 +343,19 @@ export function registerBaseCommand(program: Command): void {
     .description('Force-kill the base image')
     .action(() => {
       const pf = basePidfile();
-      if (!isRunning(pf)) {
+      const vm = inspectVm({ pidFile: pf, disk: BASE_DISK, monitorSock: baseMonitorSock() });
+      if (vm.state === 'unknown') {
+        jsonErr(`Cannot kill the base image safely: ${vm.detail}`);
+      }
+      if (vm.state !== 'running') {
         info('Base image is not running.');
-        fs.rmSync(pf, { force: true });
+        if (vm.stalePidfile) fs.rmSync(pf, { force: true });
+        removeMonitorSock(baseMonitorSock());
         return;
       }
-      killPid(pf);
+      if (!killPid(pf, BASE_DISK, baseMonitorSock())) {
+        jsonErr('Could not verify base-image termination; pidfile and monitor socket were retained.');
+      }
       removeMonitorSock(baseMonitorSock());
       info('Base image killed.');
     });
@@ -335,18 +365,23 @@ export function registerBaseCommand(program: Command): void {
     .description('Base image state and provenance')
     .action(() => {
       const pf = basePidfile();
-      const running = isRunning(pf);
-      const pid = running ? readPid(pf) : undefined;
+      const vm = inspectVm({ pidFile: pf, disk: BASE_DISK, monitorSock: baseMonitorSock() });
+      const running = vm.state === 'running';
+      const pid = running ? vm.pid : undefined;
       let manifest: unknown = null;
       try {
         manifest = JSON.parse(fs.readFileSync(BASE_MANIFEST, 'utf8'));
       } catch { /* no manifest yet */ }
 
       if (isJsonMode()) {
-        jsonOk({ status: running ? 'running' : 'stopped', pid, manifest });
+        jsonOk({
+          status: vm.state, pid,
+          ...(vm.state === 'unknown' ? { lifecycle: vm.detail, disk_lock: vm.diskLock } : {}),
+          manifest,
+        });
         return;
       }
-      info(`Base image: ${running ? `running (pid ${pid})` : 'stopped'}`);
+      info(`Base image: ${running ? `running (pid ${pid})` : vm.state === 'unknown' ? `state unresolved (${vm.detail})` : 'stopped'}`);
       if (manifest) {
         const m = manifest as { version?: string; omarchy_version?: string; image_bytes?: number };
         info(`  Omarchy ${m.version} (${m.omarchy_version}), ${formatBytes(m.image_bytes ?? 0)}`);

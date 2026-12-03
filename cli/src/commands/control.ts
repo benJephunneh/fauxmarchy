@@ -10,7 +10,7 @@ import {
 import { mailKeySource, isPlausibleKey, installMailKeyCommand } from '../mailkey.js';
 import { vaultTokenSource, isPlausibleToken, installVaultTokenCommand } from '../vaultkey.js';
 import {
-  isRunning, readPid, killPid, startVm, waitForShutdown,
+  isRunning, readPid, inspectVm, killPid, startVm, waitForShutdown,
   qemuImgConvert, fileSize, formatBytes, removeMonitorSock, credentialPayload,
 } from '../vm.js';
 import { sshRun, sshInteractive, scpTo, waitForSsh, setSshKey } from '../ssh.js';
@@ -294,7 +294,13 @@ export function registerControlCommands(program: Command): void {
         );
       }
 
-      const running = isRunning(pidfilePath(name));
+      const vm = inspectVm({
+        pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name),
+      });
+      if (vm.state === 'unknown') {
+        jsonErr(`Cannot resize '${name}' safely: ${vm.detail}`);
+      }
+      const running = vm.state === 'running';
       if (running) {
         // Hot growth: QEMU's monitor resizes the block device in place, then the
         // guest grows ext4 online. No reboot, no downtime.
@@ -353,7 +359,9 @@ export function registerControlCommands(program: Command): void {
 
       const ok = execUpCommand(name, { dev: opts.dev ?? false, graphics });
 
-      if (isJsonMode()) {
+      if (!ok) {
+        jsonErr(`Could not start '${name}'.`);
+      } else if (isJsonMode()) {
         const pid = readPid(pidfilePath(name));
         jsonOk({
           name, ssh_port: agent.ssh_port, app_port: agent.app_port,
@@ -375,15 +383,22 @@ export function registerControlCommands(program: Command): void {
 
       const pf = pidfilePath(name);
       const { ssh_port } = readAgentJson(name);
+      const agent = readAgentJson(name);
+      const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
 
-      if (!isRunning(pf)) {
-        fs.rmSync(pf, { force: true });
+      if (status.state !== 'running') {
+        if (status.state === 'unknown') {
+          jsonErr(`Cannot shut down '${name}' safely: ${status.detail}`);
+        }
+        if (status.stalePidfile) fs.rmSync(pf, { force: true });
         if (isJsonMode()) jsonOk({ name, was_running: false });
         else info(`Agent '${name}' is not running.`);
         return;
       }
 
-      waitForShutdown(pf, monitorSockPath(name), ssh_port);
+      if (!waitForShutdown(pf, monitorSockPath(name), ssh_port)) {
+        jsonErr(`Could not verify shutdown of '${name}'; tracking metadata was retained.`);
+      }
       if (isJsonMode()) jsonOk({ name, was_running: true });
     });
 
@@ -394,14 +409,21 @@ export function registerControlCommands(program: Command): void {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
 
       const pf = pidfilePath(name);
-      if (!isRunning(pf)) {
-        fs.rmSync(pf, { force: true });
+      const agent = readAgentJson(name);
+      const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
+      if (status.state !== 'running') {
+        if (status.state === 'unknown') {
+          jsonErr(`Cannot kill '${name}' safely: ${status.detail}`);
+        }
+        if (status.stalePidfile) fs.rmSync(pf, { force: true });
         if (isJsonMode()) jsonOk({ name, was_running: false });
         else info(`Agent '${name}' is not running.`);
         return;
       }
 
-      killPid(pf);
+      if (!killPid(pf, agent.disk, monitorSockPath(name))) {
+        jsonErr(`Could not verify termination of '${name}'; pidfile and monitor socket were retained.`);
+      }
       removeMonitorSock(monitorSockPath(name));
       if (isJsonMode()) jsonOk({ name, was_running: true });
       else info(`Killed agent '${name}'.`);
@@ -433,15 +455,21 @@ export function registerControlCommands(program: Command): void {
 
       const agent = readAgentJson(name);
       const pf = pidfilePath(name);
+      const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
+      if (status.state === 'unknown') {
+        jsonErr(`Cannot compact '${name}' safely: ${status.detail}`);
+      }
       const before = fileSize(agent.disk);
 
-      if (isRunning(pf)) {
+      if (status.state === 'running') {
         if (!isJsonMode()) info(`Zeroing free space inside '${name}'...`);
         sshRun(agent.ssh_port, VM_USER,
           'sudo fstrim -av 2>/dev/null || (sudo dd if=/dev/zero of=/tmp/zero bs=1M 2>/dev/null; sudo rm -f /tmp/zero)',
           { silent: true });
         if (!isJsonMode()) info(`Shutting down '${name}'...`);
-        waitForShutdown(pf, monitorSockPath(name), agent.ssh_port);
+        if (!waitForShutdown(pf, monitorSockPath(name), agent.ssh_port)) {
+          jsonErr(`Could not verify shutdown of '${name}'; refusing to compact its disk.`);
+        }
       }
 
       if (!isJsonMode()) info('Compacting disk...');
@@ -471,11 +499,14 @@ export function registerControlCommands(program: Command): void {
       const agent = readAgentJson(name);
       const pf = pidfilePath(name);
 
-      if (isRunning(pf)) {
-        const pid = readPid(pf);
+      const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
+
+      if (status.state === 'running') {
+        const pid = status.pid;
         if (isJsonMode()) {
           jsonOk({
             name, status: 'running', pid,
+            lifecycle: status.detail,
             ssh_port: agent.ssh_port, app_port: agent.app_port,
             desktop_url: `http://localhost:${agent.app_port}`,
           });
@@ -484,8 +515,19 @@ export function registerControlCommands(program: Command): void {
           info(`  SSH:      localhost:${agent.ssh_port}`);
           info(`  Desktop:  http://localhost:${agent.app_port}`);
         }
+      } else if (status.state === 'unknown') {
+        if (isJsonMode()) {
+          jsonOk({
+            name, status: 'unknown', lifecycle: status.detail,
+            disk_lock: status.diskLock,
+            ssh_port: agent.ssh_port, app_port: agent.app_port,
+          });
+        } else {
+          info(`Agent '${name}' state is unresolved: ${status.detail}`);
+        }
       } else {
-        fs.rmSync(pf, { force: true });
+        if (status.stalePidfile) fs.rmSync(pf, { force: true });
+        removeMonitorSock(monitorSockPath(name));
         if (isJsonMode()) {
           jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port });
         } else {
