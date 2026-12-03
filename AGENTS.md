@@ -6,6 +6,10 @@ agent's own machine. The product is the guest image and the CLI that manages it;
 behaviour. Read it before your first edit — the reasoning behind most of this tree
 is in there, including decisions that look arbitrary until you read them.
 
+For host-side operation, guest harness selection, session management, browser
+MCP tools and credential boundaries, read [Agent onboarding](docs/agent-onboarding.md)
+before operating a guest or proposing a new agent interface.
+
 ## Invariants
 
 - **One platform.** Linux host, `/dev/kvm`, a DRM render node. No macOS, Windows,
