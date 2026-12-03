@@ -8,12 +8,23 @@
   const TEXT_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'LABEL', 'BLOCKQUOTE', 'FIGCAPTION', 'ARTICLE', 'CAPTION', 'PRE', 'DD', 'DT']);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH', 'META', 'LINK', 'BR', 'HR']);
   const SENSITIVE_HINT = /\b(?:password|passcode|secret|token|credential|api[\s_-]?key|private[\s_-]?key|readback|revealed)\b/i;
+  const SENSITIVE_TEXT = '[redacted sensitive text]';
 
   function attribute(el, name) {
     try {
       return el.getAttribute(name) || '';
     } catch (_) {
       return '';
+    }
+  }
+
+  function hasAttribute(el, name) {
+    try {
+      return typeof el?.hasAttribute === 'function'
+        ? el.hasAttribute(name)
+        : Boolean(attribute(el, name));
+    } catch (_) {
+      return false;
     }
   }
 
@@ -29,8 +40,53 @@
     const tag = String(el.tagName || '').toUpperCase();
     const type = attribute(el, 'type').toLowerCase();
     if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA' || isContentEditable(el)) return true;
-    if (attribute(el, 'data-sensitive') || attribute(el, 'data-secret')) return true;
+    if (hasAttribute(el, 'data-sensitive') || hasAttribute(el, 'data-secret')) return true;
     return ['id', 'name', 'aria-label', 'autocomplete'].some((name) => SENSITIVE_HINT.test(attribute(el, name)));
+  }
+
+  function hasSensitiveAncestor(el) {
+    let parent = el?.parentElement;
+    while (parent) {
+      if (isSensitiveElement(parent)) return true;
+      parent = parent.parentElement;
+    }
+    return false;
+  }
+
+  function safeTextTree(el, inheritedSensitive = false) {
+    if (!el) return '';
+    const sensitive = inheritedSensitive || isSensitiveElement(el);
+    if (sensitive) return SENSITIVE_TEXT;
+
+    const children = el.childNodes;
+    if (children && children.length) {
+      return Array.from(children).map((child) => {
+        if (child.nodeType === 3) return child.nodeValue || '';
+        return safeTextTree(child, sensitive);
+      }).join('');
+    }
+    return String(el.innerText || el.textContent || '');
+  }
+
+  // Sanitize a subtree rather than trusting its aggregate innerText. This keeps
+  // ordinary sibling text while replacing marked descendants and their nested
+  // content. A marked ancestor is treated as sensitive for the whole subtree.
+  function safeTextContent(el) {
+    if (!el || isSensitiveElement(el) || hasSensitiveAncestor(el)) return SENSITIVE_TEXT;
+
+    try {
+      const copy = el.cloneNode(true);
+      const nodes = [copy, ...copy.querySelectorAll('*')];
+      for (const node of nodes) {
+        if (node === copy || !isSensitiveElement(node)) continue;
+        const replacement = copy.ownerDocument?.createTextNode?.(SENSITIVE_TEXT);
+        if (replacement && node.replaceWith) node.replaceWith(replacement);
+        else node.textContent = SENSITIVE_TEXT;
+      }
+      return String(copy.innerText || copy.textContent || '').trim();
+    } catch (_) {
+      return safeTextTree(el, false).replace(/\s+/g, ' ').trim();
+    }
   }
 
   function safeLabel(value) {
@@ -48,7 +104,7 @@
     const tag = String(el.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
       try {
-        const associated = el.labels?.[0]?.innerText?.trim();
+        const associated = safeTextContent(el.labels?.[0]);
         if (associated) return safeLabel(associated);
       } catch (_) {}
     }
@@ -59,8 +115,11 @@
 
     // Never use editable content as a control label. For other controls, visible
     // text is the useful identity (for example, a button's caption).
-    const value = attribute(el, 'aria-label') ||
-      (tag !== 'INPUT' && tag !== 'TEXTAREA' ? el.innerText : '') ||
+    const ariaLabel = attribute(el, 'aria-label');
+    const value = (ariaLabel
+      ? (isSensitiveElement(el) ? SENSITIVE_TEXT : ariaLabel)
+      : '') ||
+      (tag !== 'INPUT' && tag !== 'TEXTAREA' ? safeTextContent(el) : '') ||
       attribute(el, 'placeholder') ||
       attribute(el, 'title') ||
       attribute(el, 'alt') ||
@@ -164,9 +223,7 @@
       // Check if it's a meaningful text container (allow mixed content like spans/links inside)
       if (TEXT_TAGS.has(el.tagName)) {
         if (el.hasAttribute('data-harvest-tid')) continue; // already captured
-        const text = isSensitiveElement(el)
-          ? '[redacted sensitive text]'
-          : el.innerText?.trim();
+        const text = safeTextContent(el);
         if (text && text.length > 10) {
           texts.push({ id: tid, tag: el.tagName.toLowerCase(), text: text.slice(0, 300) });
           el.setAttribute('data-harvest-tid', String(tid));
