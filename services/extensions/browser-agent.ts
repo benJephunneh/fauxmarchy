@@ -16,6 +16,33 @@ const NODE_OPTS = {
   env: { ...process.env, NODE_PATH: "/opt/open-computer/node_modules" },
 };
 
+// Used only for page_read's text extraction. This intentionally covers explicit
+// credential-bearing controls and markers, not arbitrary secret detection.
+const SAFE_TEXT_HELPER = [
+  "const sensitiveHint = /\\b(?:password|passcode|secret|token|credential|api[\\s_-]?key|private[\\s_-]?key|readback|revealed)\\b/i;",
+  "const sensitiveAttrs = ['id', 'name', 'aria-label', 'autocomplete', 'data-sensitive', 'data-secret'];",
+  "const isSensitive = (el) => {",
+  "  if (!el) return false;",
+  "  const tag = String(el.tagName || '').toUpperCase();",
+  "  const type = String(el.type || el.getAttribute?.('type') || '').toLowerCase();",
+  "  if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA' || el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') return true;",
+  "  if (el.getAttribute?.('data-sensitive') || el.getAttribute?.('data-secret')) return true;",
+  "  return sensitiveAttrs.some((name) => sensitiveHint.test(el.getAttribute?.(name) || ''));",
+  "};",
+  "const safeText = (el) => {",
+  "  if (!el) return '';",
+  "  const copy = el.cloneNode(true);",
+  "  const nodes = [copy, ...copy.querySelectorAll('*')];",
+  "  for (const node of nodes) {",
+  "    if (!isSensitive(node)) continue;",
+  "    if (node === copy) return '[redacted sensitive text]';",
+  "    node.textContent = '[redacted sensitive text]';",
+  "    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') node.removeAttribute('value');",
+  "  }",
+  "  return copy.innerText || '';",
+  "};",
+].join("\n");
+
 type ExecError = {
   stderr?: string;
   message?: string;
@@ -247,7 +274,7 @@ export default function (pi: ExtensionAPI) {
           return JSON.stringify({
             x: Math.round(r.left + r.width/2),
             y: Math.round(r.top + r.height/2),
-            label: (el.innerText?.trim().slice(0, 60) || el.tagName)
+            tag: el.tagName
           });
         })()`;
         const coordRaw = cdpEval(coordCode, params.target_url);
@@ -260,7 +287,7 @@ export default function (pi: ExtensionAPI) {
         // Dispatch trusted mouse event via CDP Input.dispatchMouseEvent
         const result = cdpClick(coord.x, coord.y, params.target_url);
         return {
-          content: [{ type: "text", text: `${result} — "${coord.label}"` }],
+          content: [{ type: "text", text: `${result} — [${params.id}]` }],
           details: {},
         };
       } catch (err: unknown) {
@@ -418,7 +445,7 @@ export default function (pi: ExtensionAPI) {
           return JSON.stringify({
             x: Math.round(r.left + r.width/2),
             y: Math.round(r.top + r.height/2),
-            label: el.getAttribute('aria-label') || el.getAttribute('name') || el.getAttribute('placeholder') || el.tagName
+            tag: el.tagName
           });
         })()`;
         const coordRaw = cdpEval(coordCode, params.target_url);
@@ -455,16 +482,8 @@ export default function (pi: ExtensionAPI) {
           cdpKey("Enter", params.target_url);
         }
 
-        // Read back the value for confirmation
-        const confirmCode = `(function() {
-          const el = document.querySelector('[data-page-type-target]') || document.activeElement;
-          if (!el) return "(element gone)";
-          return el.value?.slice(0, 80) || el.innerText?.trim().slice(0, 80) || "(typed)";
-        })()`;
-        const finalValue = cdpEval(confirmCode, params.target_url);
-
         return {
-          content: [{ type: "text", text: `typed into ${params.id == null ? coord.label : `[${params.id}]`}: "${finalValue}"${submitAfter ? " (submitted)" : ""}` }],
+          content: [{ type: "text", text: `typed into ${params.id == null ? "the selected field" : `[${params.id}]`}${submitAfter ? " (submitted)" : ""}` }],
           details: {},
         };
       } catch (err: unknown) {
@@ -606,13 +625,14 @@ export default function (pi: ExtensionAPI) {
         if (ids.length > 0) {
           const idsJson = JSON.stringify(ids);
           readCode = `(function() {
+            ${SAFE_TEXT_HELPER}
             const ids = ${idsJson};
             const results = [];
             for (const id of ids) {
               const el = document.querySelector('[data-harvest-tid="' + id + '"]');
               if (el) {
                 ${highlightJs("el")}
-                results.push("[T" + id + "] " + el.innerText.slice(0, 2000));
+                results.push("[T" + id + "] " + safeText(el).slice(0, 2000));
               } else {
                 results.push("[T" + id + "] (not found)");
               }
@@ -622,15 +642,17 @@ export default function (pi: ExtensionAPI) {
         } else if (params.selector) {
           const sel = params.selector.replace(/"/g, '\\"');
           readCode = `(function() {
+            ${SAFE_TEXT_HELPER}
             const el = document.querySelector("${sel}");
             if (!el) return "No element found for selector: ${sel}";
             ${highlightJs("el")}
-            return el.innerText.slice(0, 8000);
+            return safeText(el).slice(0, 8000);
           })()`;
         } else {
           readCode = `(function() {
+            ${SAFE_TEXT_HELPER}
             const main = document.querySelector('main') || document.querySelector('article') || document.body;
-            return main.innerText.slice(0, 8000);
+            return safeText(main).slice(0, 8000);
           })()`;
         }
 
