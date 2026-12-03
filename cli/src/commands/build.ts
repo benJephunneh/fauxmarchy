@@ -10,7 +10,7 @@ import { basePidfile, baseMonitorSock, listAgents, readAgentJson } from '../regi
 import { imageStamp } from '../stamp.js';
 import { fetchBaseImage, provisionBaseImage, ensureBaseKey } from './base.js';
 import {
-  isRunning, startVm, waitForShutdown, qemuImgConvert,
+  inspectVm, startVm, waitForShutdown, qemuImgConvert,
   fileSize, formatBytes, credentialPayload,
 } from '../vm.js';
 import { sshRun, scpTo, waitForSsh, setSshKey } from '../ssh.js';
@@ -36,16 +36,31 @@ export function registerBuildCommand(program: Command): void {
     .description('Bundle services and bake them into the base image (production build)')
     .action(() => {
       const pf = basePidfile();
-      if (isRunning(pf)) {
+      const baseVm = inspectVm({ pidFile: pf, disk: BASE_DISK });
+      if (baseVm.state === 'unknown') {
+        jsonErr(`Base image state is unresolved; refusing to rebuild: ${baseVm.detail}`);
+      }
+      if (baseVm.state === 'running') {
         jsonErr('Base image is already running. Shut it down first (open-computer base down).');
       }
 
       // Every agent overlay read-locks base.qcow2, so a bake cannot open it for
       // writing. QEMU's error for that names a lock and not a cause, and the build
       // then dies later at SSH — so say what it is, and who has to stop.
+      const unresolvedAgents = listAgents().filter((name) => {
+        const agent = readAgentJson(name);
+        return inspectVm({
+          pidFile: `${path.dirname(agent.disk)}/qemu.pid`, disk: agent.disk,
+        }).state === 'unknown';
+      });
+      if (unresolvedAgents.length > 0) {
+        jsonErr(`Agent state is unresolved: ${unresolvedAgents.join(', ')}. Refusing to rebuild any disk.`);
+      }
       const runningAgents = listAgents().filter((name) => {
         const agent = readAgentJson(name);
-        return isRunning(`${path.dirname(agent.disk)}/qemu.pid`);
+        return inspectVm({
+          pidFile: `${path.dirname(agent.disk)}/qemu.pid`, disk: agent.disk,
+        }).state === 'running';
       });
       if (runningAgents.length > 0) {
         jsonErr(
@@ -83,14 +98,16 @@ export function registerBuildCommand(program: Command): void {
       // a private key), so it must be generated before the .pub is read.
       ensureBaseKey();
       setSshKey(baseKey);
-      startVm({
+      if (!startVm({
         disk: BASE_DISK,
         sshPort: BASE_SSH_PORT, appPort: BASE_APP_PORT,
         pidFile: pf, monitorSock: sock,
         credential: credentialPayload(fs.readFileSync(`${baseKey}.pub`, 'utf8')),
         graphics: 'gl',
         dev: false,
-      });
+      })) {
+        jsonErr('Could not start the base image for provisioning.');
+      }
 
       info('  Waiting for SSH...');
       if (!waitForSsh(BASE_SSH_PORT, VM_USER, 30, 2)) {
@@ -321,7 +338,9 @@ WantedBy=multi-user.target`;
       // ── 4. Shut down ───────────────────────────────────────────────────────
       info('');
       info('=== Shutting down base image ===');
-      waitForShutdown(pf, sock, BASE_SSH_PORT);
+      if (!waitForShutdown(pf, sock, BASE_SSH_PORT)) {
+        jsonErr('Could not verify base-image shutdown; refusing to rewrite the base disk.');
+      }
 
       // ── 5. Compact ─────────────────────────────────────────────────────────
       info('=== Compacting base image ===');

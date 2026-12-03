@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
+  inspectVm, killPid, startVm,
 } from './vm.js';
 import { parseForwards } from './config.js';
 
@@ -153,4 +154,64 @@ test('buildQemuArgs: extra forwards ride on the same user-netdev, loopback only'
   assert.ok(!netdev.includes('0.0.0.0'), 'forwards must not listen beyond loopback');
   // A second netdev would mean a second NIC; extra forwards must not create one.
   assert.equal(args.filter((arg) => arg === '-netdev').length, 1);
+});
+
+function fakeProc(root: string, pid: number, commandLine: string[]): void {
+  const dir = path.join(root, String(pid));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cmdline'), Buffer.from(commandLine.join('\0') + '\0'));
+}
+
+test('inspectVm: recovers a missing pidfile only from an exact QEMU command line', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proc-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
+  const disk = path.join(dir, 'disk.qcow2');
+  const pidFile = path.join(dir, 'qemu.pid');
+  const monitorSock = path.join(dir, 'qemu-monitor.sock');
+  fs.writeFileSync(disk, 'synthetic disk placeholder');
+  fakeProc(root, 4321, [
+    'qemu-system-x86_64',
+    '-drive', `file=${disk},format=qcow2,if=none,id=d0`,
+    '-pidfile', pidFile,
+    '-monitor', `unix:${monitorSock},server,nowait`,
+  ]);
+
+  const status = inspectVm({ pidFile, disk, monitorSock, procRoot: root });
+  assert.equal(status.state, 'running');
+  assert.equal(status.pid, 4321);
+  assert.equal(status.source, 'process-scan');
+  assert.equal(status.stalePidfile, true);
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), '4321\n');
+});
+
+test('inspectVm and killPid: a reused PID is stale and is never terminated', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
+  const disk = path.join(dir, 'disk.qcow2');
+  const pidFile = path.join(dir, 'qemu.pid');
+  fs.writeFileSync(pidFile, `${process.pid}\n`);
+
+  const status = inspectVm({ pidFile, disk });
+  assert.equal(status.state, 'stopped');
+  assert.equal(status.stalePidfile, true);
+  assert.match(status.detail, /different process/);
+  assert.equal(killPid(pidFile, disk), true);
+  assert.doesNotThrow(() => process.kill(process.pid, 0));
+  assert.equal(fs.existsSync(pidFile), false);
+});
+
+test('startVm: an existing start lock blocks a second launcher', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
+  const pidFile = path.join(dir, 'qemu.pid');
+  fs.writeFileSync(`${pidFile}.start.lock`, 'synthetic\n');
+  const started = startVm({
+    disk: path.join(dir, 'disk.qcow2'),
+    sshPort: 29999,
+    pidFile,
+    monitorSock: path.join(dir, 'qemu-monitor.sock'),
+    credential: 'synthetic',
+    graphics: 'none',
+    kernelDir: kernelFixture(),
+  });
+  assert.equal(started, false);
+  assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
 });

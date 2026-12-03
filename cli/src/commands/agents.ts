@@ -7,7 +7,7 @@ import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
   updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath, renameAgent,
 } from '../registry.js';
-import { isRunning, readPid, killPid, qemuImgCreate, qemuImgCreateHome, removeMonitorSock } from '../vm.js';
+import { isRunning, inspectVm, killPid, qemuImgCreate, qemuImgCreateHome, removeMonitorSock } from '../vm.js';
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand } from './control.js';
@@ -159,7 +159,9 @@ export function registerAgentCommands(program: Command): void {
 
       const data = readAgentJson(target);
       if (!isRunning(pidfilePath(target))) {
-        execUpCommand(target, { dev: false, graphics: 'gl' });
+        if (!execUpCommand(target, { dev: false, graphics: 'gl' })) {
+          jsonErr(`Could not start '${target}'.`);
+        }
       }
 
       const desktop = `http://localhost:${data.app_port}`;
@@ -193,6 +195,22 @@ export function registerAgentCommands(program: Command): void {
     .action((name: string, opts: { keepHome?: string; force?: boolean }) => {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
 
+      const record = readAgentJson(name);
+      const pf = pidfilePath(name);
+      const vm = inspectVm({ disk: record.disk, pidFile: pf, monitorSock: monitorSockPath(name) });
+      if (vm.state === 'unknown') {
+        jsonErr(`Cannot destroy '${name}' safely: ${vm.detail}`);
+      }
+      if (vm.state === 'running') {
+        if (!isJsonMode()) info(`Agent '${name}' is running — killing it first...`);
+        if (!killPid(pf, record.disk, monitorSockPath(name))) {
+          jsonErr(`Could not verify termination of '${name}'; its volumes were left in place.`);
+        }
+        removeMonitorSock(monitorSockPath(name));
+      } else if (vm.stalePidfile) {
+        fs.rmSync(pf, { force: true });
+      }
+
       // The home volume is the only copy of what the agent authenticated into
       // and wrote. Deleting it by accident costs a login and every file, so it
       // takes an explicit choice rather than sharing a flag with "remove disk".
@@ -218,17 +236,9 @@ export function registerAgentCommands(program: Command): void {
         }
       }
 
-      const pf = pidfilePath(name);
-      if (isRunning(pf)) {
-        if (!isJsonMode()) info(`Agent '${name}' is running — killing it first...`);
-        killPid(pf);
-        removeMonitorSock(monitorSockPath(name));
-      }
-
       // A volume attached with --home-ref lives outside the agent directory.
       // Destroying the agent must not touch it, and must say so — otherwise
       // "destroyed" reads as "and its disks".
-      const record = readAgentJson(name);
       if (record.home_disk && !path.resolve(record.home_disk).startsWith(agentDir(name) + path.sep)) {
         if (!isJsonMode()) info(`Home volume left in place: ${record.home_disk}`);
       }
@@ -246,7 +256,11 @@ export function registerAgentCommands(program: Command): void {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
       // qemu.pid, the monitor socket and the qemu command line all embed the
       // directory, so a live agent would keep pointing at a path that moved.
-      if (isRunning(pidfilePath(name))) {
+      const record = readAgentJson(name);
+      const vm = inspectVm({
+        pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name),
+      });
+      if (vm.state === 'running' || vm.state === 'unknown') {
         jsonErr(`Agent '${name}' is running. Stop it first: open-computer down ${name}`);
       }
       try {
@@ -273,8 +287,9 @@ export function registerAgentCommands(program: Command): void {
         const agents = names.map((entry) => {
           const data = readAgentJson(entry);
           const pf = pidfilePath(entry);
-          const running = isRunning(pf);
-          const pid = running ? readPid(pf) : undefined;
+          const vm = inspectVm({ pidFile: pf, disk: data.disk, monitorSock: monitorSockPath(entry) });
+          const running = vm.state === 'running';
+          const pid = running ? vm.pid : undefined;
           const usage = opts.usage
             ? (() => {
                 const capacity = data.home_disk ? imageSize(data.home_disk) : null;
@@ -287,7 +302,8 @@ export function registerAgentCommands(program: Command): void {
             : undefined;
           return {
             name: data.name,
-            status: running ? 'running' : 'stopped',
+            status: vm.state,
+            ...(vm.state === 'unknown' ? { lifecycle: vm.detail, disk_lock: vm.diskLock } : {}),
             harness: data.harness ?? 'pi',
             ssh_port: data.ssh_port,
             app_port: data.app_port,
@@ -315,7 +331,10 @@ export function registerAgentCommands(program: Command): void {
 
       for (const entry of names) {
         const data = readAgentJson(entry);
-        const status = isRunning(pidfilePath(entry)) ? 'running' : 'stopped';
+        const vm = inspectVm({
+          pidFile: pidfilePath(entry), disk: data.disk, monitorSock: monitorSockPath(entry),
+        });
+        const status = vm.state;
         console.log(line([
           data.name,
           status,
@@ -323,7 +342,7 @@ export function registerAgentCommands(program: Command): void {
           `:${data.ssh_port}`,
           `:${data.app_port}`,
           `http://localhost:${data.app_port}`,
-        ]) + ` ${data.created.split('T')[0]}`);
+        ]) + ` ${data.created.split('T')[0]}${vm.state === 'unknown' ? ` — ${vm.detail}` : ''}`);
       }
     });
 
