@@ -17,6 +17,9 @@ function fakeElement(tagName, attrs = {}, extra = {}) {
     getAttribute(name) {
       return attrs[name] || "";
     },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name);
+    },
   };
 }
 
@@ -60,6 +63,13 @@ test("labels identify controls without reading editable content", () => {
   assert.doesNotMatch(harvest.getLabel(editor), /synthetic-input-canary/);
   assert.equal(harvest.isSensitiveElement(editor), true);
   assert.equal(harvest.safeLabel("Stored password"), "(sensitive control)");
+});
+
+test("empty sensitive markers are protected by presence", () => {
+  const marked = fakeElement("P", { "data-sensitive": "" });
+  const secretMarked = fakeElement("P", { "data-secret": "" });
+  assert.equal(harvest.isSensitiveElement(marked), true);
+  assert.equal(harvest.isSensitiveElement(secretMarked), true);
 });
 
 test("typing and text extraction do not contain the old readback paths", () => {

@@ -1,0 +1,35 @@
+// Self-contained page-context helper used by page_read. Keep this policy
+// explicit and narrow: it protects structurally or semantically marked DOM,
+// not arbitrary secrets hidden in ordinary page text.
+const SAFE_TEXT_HELPER = [
+  "const sensitiveHint = /\\b(?:password|passcode|secret|token|credential|api[\\s_-]?key|private[\\s_-]?key|readback|revealed)\\b/i;",
+  "const sensitiveAttrs = ['id', 'name', 'aria-label', 'autocomplete'];",
+  "const hasSensitiveMarker = (el) => Boolean(el?.hasAttribute?.('data-sensitive') || el?.hasAttribute?.('data-secret'));",
+  "const isSensitiveElement = (el) => {",
+  "  if (!el) return false;",
+  "  const tag = String(el.tagName || '').toUpperCase();",
+  "  const type = String(el.type || el.getAttribute?.('type') || '').toLowerCase();",
+  "  if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA' || el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') return true;",
+  "  if (hasSensitiveMarker(el)) return true;",
+  "  return sensitiveAttrs.some((name) => sensitiveHint.test(el.getAttribute?.(name) || ''));",
+  "};",
+  "const hasSensitiveAncestor = (el) => {",
+  "  for (let parent = el?.parentElement; parent; parent = parent.parentElement) if (isSensitiveElement(parent)) return true;",
+  "  return false;",
+  "};",
+  "const safeText = (el) => {",
+  "  if (!el) return '';",
+  "  if (isSensitiveElement(el) || hasSensitiveAncestor(el)) return '[redacted sensitive text]';",
+  "  const copy = el.cloneNode(true);",
+  "  const nodes = [copy, ...copy.querySelectorAll('*')];",
+  "  for (const node of nodes) {",
+  "    if (node === copy || !isSensitiveElement(node)) continue;",
+  "    const replacement = copy.ownerDocument?.createTextNode?.('[redacted sensitive text]');",
+  "    if (replacement && node.replaceWith) node.replaceWith(replacement);",
+  "    else node.textContent = '[redacted sensitive text]';",
+  "  }",
+  "  return copy.innerText || '';",
+  "};",
+].join("\n");
+
+module.exports = { SAFE_TEXT_HELPER };

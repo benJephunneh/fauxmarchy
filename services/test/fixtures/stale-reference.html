@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Deterministic browser replacement fixture</title>
+<main>
+  <h1>Replacement task</h1>
+  <button id="target">Activate target</button>
+  <p id="status">Waiting for activation.</p>
+</main>
+<script>
+  const status = document.querySelector('#status');
+
+  let replacementCount = 0;
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('#target');
+    if (!button) return;
+    status.textContent = button.dataset.replacement === '1'
+      ? 'Replacement activated.'
+      : 'Intermediate button activated.';
+  });
+
+  const replaceAfterHarvest = () => {
+    const oldButton = document.querySelector('#target');
+    if (!oldButton || replacementCount >= 1) return;
+    replacementCount += 1;
+    const newButton = oldButton.cloneNode(true);
+    newButton.removeAttribute('data-harvest-id');
+    newButton.dataset.replacement = String(replacementCount);
+    oldButton.replaceWith(newButton);
+    status.textContent = `Replacement ${replacementCount} ready.`;
+  };
+
+  const observer = new MutationObserver((mutations) => {
+    if (mutations.some((mutation) => mutation.attributeName === 'data-harvest-id')) {
+      queueMicrotask(replaceAfterHarvest);
+    }
+  });
+  observer.observe(document.body, { subtree: true, attributes: true });
+</script>

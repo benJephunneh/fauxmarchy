@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFileSync } from "child_process";
 import { readFileSync, writeFileSync } from "fs";
+import { SAFE_TEXT_HELPER } from "../interface-service/utils/browser-safe-text.js";
 
 const CDP_EVAL_SCRIPT = "/opt/open-computer/interface-service/utils/cdp-eval.js";
 const CDP_INPUT_SCRIPT = "/opt/open-computer/interface-service/utils/cdp-input.js";
@@ -15,33 +16,6 @@ const NODE_OPTS = {
   maxBuffer: 2 * 1024 * 1024,
   env: { ...process.env, NODE_PATH: "/opt/open-computer/node_modules" },
 };
-
-// Used only for page_read's text extraction. This intentionally covers explicit
-// credential-bearing controls and markers, not arbitrary secret detection.
-const SAFE_TEXT_HELPER = [
-  "const sensitiveHint = /\\b(?:password|passcode|secret|token|credential|api[\\s_-]?key|private[\\s_-]?key|readback|revealed)\\b/i;",
-  "const sensitiveAttrs = ['id', 'name', 'aria-label', 'autocomplete', 'data-sensitive', 'data-secret'];",
-  "const isSensitive = (el) => {",
-  "  if (!el) return false;",
-  "  const tag = String(el.tagName || '').toUpperCase();",
-  "  const type = String(el.type || el.getAttribute?.('type') || '').toLowerCase();",
-  "  if ((tag === 'INPUT' && type === 'password') || tag === 'TEXTAREA' || el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') return true;",
-  "  if (el.getAttribute?.('data-sensitive') || el.getAttribute?.('data-secret')) return true;",
-  "  return sensitiveAttrs.some((name) => sensitiveHint.test(el.getAttribute?.(name) || ''));",
-  "};",
-  "const safeText = (el) => {",
-  "  if (!el) return '';",
-  "  const copy = el.cloneNode(true);",
-  "  const nodes = [copy, ...copy.querySelectorAll('*')];",
-  "  for (const node of nodes) {",
-  "    if (!isSensitive(node)) continue;",
-  "    if (node === copy) return '[redacted sensitive text]';",
-  "    node.textContent = '[redacted sensitive text]';",
-  "    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') node.removeAttribute('value');",
-  "  }",
-  "  return copy.innerText || '';",
-  "};",
-].join("\n");
 
 type ExecError = {
   stderr?: string;
