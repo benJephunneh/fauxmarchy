@@ -199,6 +199,22 @@ test('inspectVm and killPid: a reused PID is stale and is never terminated', () 
   assert.equal(fs.existsSync(pidFile), false);
 });
 
+test('inspectVm: a reused PID stays unknown when disk ownership is unresolved', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
+  const disk = path.join(dir, 'disk.qcow2');
+  const pidFile = path.join(dir, 'qemu.pid');
+  fs.mkdirSync(disk);
+  fs.writeFileSync(pidFile, `${process.pid}\n`);
+
+  const status = inspectVm({ pidFile, disk });
+  assert.equal(status.state, 'unknown');
+  assert.equal(status.pid, process.pid);
+  assert.equal(status.diskLock, 'unknown');
+  assert.equal(status.stalePidfile, true);
+  assert.match(status.detail, /ownership could not be established/);
+  assert.equal(fs.existsSync(pidFile), true);
+});
+
 test('startVm: an existing start lock blocks a second launcher', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
   const pidFile = path.join(dir, 'qemu.pid');
@@ -213,5 +229,28 @@ test('startVm: an existing start lock blocks a second launcher', () => {
     kernelDir: kernelFixture(),
   });
   assert.equal(started, false);
+  assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
+});
+
+test('startVm: start-lock contention preserves stale tracking metadata', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-'));
+  const pidFile = path.join(dir, 'qemu.pid');
+  const monitorSock = path.join(dir, 'qemu-monitor.sock');
+  fs.writeFileSync(pidFile, `${process.pid}\n`);
+  fs.writeFileSync(monitorSock, 'synthetic monitor placeholder');
+  fs.writeFileSync(`${pidFile}.start.lock`, 'synthetic\n');
+
+  const started = startVm({
+    disk: path.join(dir, 'disk.qcow2'),
+    sshPort: 29998,
+    pidFile,
+    monitorSock,
+    credential: 'synthetic',
+    graphics: 'none',
+    kernelDir: kernelFixture(),
+  });
+  assert.equal(started, false);
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), `${process.pid}\n`);
+  assert.equal(fs.readFileSync(monitorSock, 'utf8'), 'synthetic monitor placeholder');
   assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
 });

@@ -167,10 +167,20 @@ export function inspectVm(options: {
       };
     }
     if (probe.state === 'alive') {
+      const lock = diskLockState(identity.disk);
+      if (lock === 'held' || lock === 'unknown') {
+        return {
+          state: 'unknown', pid,
+          detail: lock === 'held'
+            ? 'The pidfile points to a different process and the disk is locked; ownership is unresolved.'
+            : 'The pidfile points to a different process and disk ownership could not be established.',
+          diskLock: lock, stalePidfile: true,
+        };
+      }
       return {
         state: 'stopped', pid: null,
         detail: 'The pidfile points to a different process; it was not touched.',
-        diskLock: diskLockState(identity.disk), stalePidfile: true,
+        diskLock: lock, stalePidfile: true,
       };
     }
   }
@@ -395,9 +405,6 @@ export function startVm(opts: StartVmOptions): boolean {
     console.error(`Refusing to start: ${before.detail}`);
     return false;
   }
-  if (before.stalePidfile) fs.rmSync(pidFile, { force: true });
-  removeMonitorSock(opts.monitorSock);
-
   let lockFd: number;
   try {
     lockFd = fs.openSync(startLockPath(pidFile), 'wx', 0o600);
@@ -419,6 +426,10 @@ export function startVm(opts: StartVmOptions): boolean {
       console.error(`Refusing to start: ${current.detail}`);
       return false;
     }
+    // Tracking metadata is shared state. Do not remove it until the exclusive
+    // start lock is held and the second inspection still says it is safe to
+    // replace. Otherwise a concurrent launcher can lose the only evidence that
+    // identifies a running or unresolved guest.
     if (current.stalePidfile) fs.rmSync(pidFile, { force: true });
     removeMonitorSock(opts.monitorSock);
 
