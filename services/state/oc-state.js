@@ -13,6 +13,8 @@
  *   oc-state check          # what changed since baseline that nobody recorded
  *   oc-state baseline [--force]
  *   oc-state show [--json]
+ *   oc-state export > agent.state.tar.zst
+ *   oc-state import < agent.state.tar.zst
  *
  * Lives at /usr/local/bin/oc-state in the guest, and is required directly by the
  * service, so the tool the agent calls and the report the UI shows cannot drift
@@ -24,7 +26,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 const STATE_DIR =
   process.env.FAUXMARCHY_STATE_DIR || path.join(os.homedir(), ".fauxmarchy");
@@ -33,6 +35,7 @@ const STATE_YAML = path.join(STATE_DIR, "state.yaml");
 const BASELINE = path.join(STATE_DIR, "baseline.json");
 const BLOBS = path.join(STATE_DIR, "blobs");
 const CONFIG_DIR = path.join(os.homedir(), ".config");
+const ARCHIVE_REQUIRED = ["journal.jsonl", "state.yaml", "baseline.json"];
 
 // ─── small helpers ──────────────────────────────────────────────────────────
 
@@ -395,6 +398,165 @@ function record({ area, key, value, why, verify, artifact, writer = "agent" }) {
   });
 }
 
+// ─── portable state archive ─────────────────────────────────────────────────
+
+/**
+ * Archive only the portable state surface. The home volume, credentials and
+ * arbitrary files under the guest are deliberately not part of this format.
+ * `tar --zstd` is present in the Omarchy image and keeps the command streamable,
+ * so a host can pipe the archive without staging it in the guest.
+ */
+function archiveMembers() {
+  const members = ARCHIVE_REQUIRED.filter((name) => fs.existsSync(path.join(STATE_DIR, name)));
+  if (fs.existsSync(BLOBS)) members.push("blobs");
+  const missing = ARCHIVE_REQUIRED.filter((name) => !members.includes(name));
+  if (missing.length) {
+    throw new Error(`cannot export incomplete state (missing ${missing.join(", ")})`);
+  }
+  for (const name of ARCHIVE_REQUIRED) {
+    if (!fs.lstatSync(path.join(STATE_DIR, name)).isFile()) {
+      throw new Error(`cannot export non-file state entry: ${name}`);
+    }
+  }
+  if (fs.existsSync(BLOBS)) {
+    if (!fs.lstatSync(BLOBS).isDirectory()) throw new Error("cannot export a non-directory blobs entry");
+    for (const blob of fs.readdirSync(BLOBS)) {
+      if (!/^[0-9a-f]{64}$/.test(blob) || !fs.lstatSync(path.join(BLOBS, blob)).isFile()) {
+        throw new Error(`cannot export an invalid blob entry: ${blob}`);
+      }
+    }
+  }
+  return members;
+}
+
+function exportState(outputFd = 1) {
+  if (!fs.existsSync(STATE_DIR)) throw new Error(`state directory does not exist: ${STATE_DIR}`);
+  const members = archiveMembers();
+  const result = spawnSync("tar", [
+    "--zstd", "--create", "--file=-", "--sort=name", "--directory", STATE_DIR, ...members,
+  ], { stdio: ["ignore", outputFd, "pipe"] });
+  if (result.status !== 0) {
+    const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+    throw new Error(`could not export state: ${detail}`);
+  }
+}
+
+function copyFd(inputFd, outputPath) {
+  const out = fs.openSync(outputPath, "w", 0o600);
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  try {
+    while (true) {
+      const count = fs.readSync(inputFd, buffer, 0, buffer.length, null);
+      if (count === 0) break;
+      fs.writeSync(out, buffer, 0, count);
+    }
+  } finally {
+    fs.closeSync(out);
+  }
+}
+
+function archiveEntries(archivePath) {
+  const result = spawnSync("tar", ["--zstd", "--list", "--file", archivePath], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status !== 0) {
+    const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+    throw new Error(`could not inspect state archive: ${detail}`);
+  }
+  return String(result.stdout).split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+function isAllowedArchiveEntry(entry) {
+  return ARCHIVE_REQUIRED.includes(entry) || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
+}
+
+function validateExtractedState(dir) {
+  const allowed = new Set(ARCHIVE_REQUIRED);
+  const names = fs.readdirSync(dir);
+  for (const name of names) {
+    if (name === "blobs") {
+      const blobs = path.join(dir, name);
+      if (!fs.lstatSync(blobs).isDirectory()) throw new Error("state archive contains a non-directory blobs entry");
+      for (const blob of fs.readdirSync(blobs)) {
+        if (!/^[0-9a-f]{64}$/.test(blob) || !fs.lstatSync(path.join(blobs, blob)).isFile()) {
+          throw new Error(`state archive contains an invalid blob entry: ${blob}`);
+        }
+      }
+      continue;
+    }
+    if (!allowed.has(name) || !fs.lstatSync(path.join(dir, name)).isFile()) {
+      throw new Error(`state archive contains an invalid entry: ${name}`);
+    }
+  }
+  for (const required of ARCHIVE_REQUIRED) {
+    if (!fs.existsSync(path.join(dir, required))) throw new Error(`state archive is missing ${required}`);
+  }
+}
+
+function importTargetIsFresh() {
+  if (!fs.existsSync(STATE_DIR)) return;
+  const events = readJournal();
+  if (events.some((event) => event.kind !== "baseline")) {
+    throw new Error("refusing to replace a state manifest that contains recorded changes");
+  }
+  const entries = fs.readdirSync(STATE_DIR);
+  const allowed = new Set([...ARCHIVE_REQUIRED, "blobs"]);
+  for (const entry of entries) {
+    if (!allowed.has(entry)) throw new Error(`refusing to replace unexpected state entry: ${entry}`);
+    if (entry === "blobs") {
+      if (!fs.lstatSync(path.join(STATE_DIR, entry)).isDirectory()) {
+        throw new Error("refusing to replace a state manifest with a non-directory blobs entry");
+      }
+      if (fs.readdirSync(path.join(STATE_DIR, entry)).length > 0) {
+        throw new Error("refusing to replace a state manifest that already contains artifacts");
+      }
+    }
+  }
+}
+
+/** Materialise an archive into a fresh or baseline-only guest state directory. */
+function importState(inputFd = 0) {
+  importTargetIsFresh();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-import-"));
+  const archivePath = path.join(tempRoot, "state.tar.zst");
+  const extracted = path.join(tempRoot, "state");
+  fs.mkdirSync(extracted, { mode: 0o700 });
+  try {
+    copyFd(inputFd, archivePath);
+    const entries = archiveEntries(archivePath);
+    if (entries.some((entry) => !isAllowedArchiveEntry(entry))) {
+      throw new Error("state archive contains an unsupported or unsafe path");
+    }
+    const result = spawnSync("tar", [
+      "--zstd", "--extract", "--file", archivePath, "--directory", extracted,
+      "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    if (result.status !== 0) {
+      const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+      throw new Error(`could not extract state archive: ${detail}`);
+    }
+    validateExtractedState(extracted);
+
+    const previous = fs.existsSync(STATE_DIR)
+      ? `${STATE_DIR}.before-import-${process.pid}`
+      : null;
+    if (previous) fs.renameSync(STATE_DIR, previous);
+    try {
+      fs.renameSync(extracted, STATE_DIR);
+      // Rebuild the generated view from the journal so an archive cannot make
+      // state.yaml disagree with the source of truth it carries.
+      materialise();
+      if (previous) fs.rmSync(previous, { recursive: true, force: true });
+    } catch (error) {
+      if (fs.existsSync(STATE_DIR)) fs.rmSync(STATE_DIR, { recursive: true, force: true });
+      if (previous && fs.existsSync(previous)) fs.renameSync(previous, STATE_DIR);
+      throw error;
+    }
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 // ─── CLI ────────────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
@@ -450,8 +612,17 @@ function main() {
       else console.log(fs.readFileSync(materialise(), "utf8"));
       return 0;
     }
+    case "export": {
+      exportState();
+      return 0;
+    }
+    case "import": {
+      importState();
+      console.error(`imported state into ${STATE_DIR}`);
+      return 0;
+    }
     default:
-      console.error("usage: oc-state record|check|baseline|show [--flags]");
+      console.error("usage: oc-state record|check|baseline|show|export|import [--flags]");
       return 2;
   }
 }
@@ -460,7 +631,7 @@ module.exports = {
   STATE_DIR, JOURNAL, STATE_YAML, BASELINE, BLOBS,
   append, readJournal, currentState, materialise,
   buildInventory, imageId, ensureBaseline, readBaseline, computeDrift, report,
-  record, looksSecret,
+  record, looksSecret, archiveMembers, exportState, archiveEntries, importState,
 };
 
 if (require.main === module) {

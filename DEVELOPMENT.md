@@ -522,9 +522,23 @@ Two rules that came from getting them wrong:
   yields "no drift". A stale baseline is reported as stale; `baseline` or a bake
   retakes it.
 
-What this does not do yet: converge a fresh machine (`import`), and export an
-archive. The home volume means the bytes usually survive a bake, so those are
-next rather than urgent.
+The manifest can now travel without copying the home volume. The host-side
+commands stream a zstd-compressed archive through SSH:
+
+```
+./open-computer state export agent > agent.state.tar.zst
+./open-computer state check agent
+./open-computer state import fresh-agent < agent.state.tar.zst
+```
+
+The archive contains `journal.jsonl`, its generated `state.yaml`, the source
+`baseline.json`, and content-addressed `blobs/`. It never contains the home
+volume, host authentication, guest-injected credentials, or arbitrary files.
+Import is deliberately limited to a fresh or baseline-only state directory; it
+refuses to replace recorded changes or existing artifacts. It materialises the
+recipe, but does not execute the entries: the agent still converges the fresh
+machine and runs each entry's `verify` command as described in
+`docs/design/state.md`.
 
 ## Credentials that must outlive the disk they would otherwise live on
 

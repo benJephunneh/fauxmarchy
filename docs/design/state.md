@@ -1,8 +1,9 @@
 # Design: portable state without a multi-gigabyte archive
 
-Status: agreed 2026-11-22. First slice implemented the same day — `record_state`,
-baseline, `state check`, journal + materialised view, blobs by hash. Export and
-converge (`import`) are not built yet. The question this answers: a
+Status: agreed 2026-11-22. The first slice is implemented — `record_state`,
+baseline, `state check`, journal + materialised view, and blobs by hash. The
+portable archive transport is now implemented; convergence remains an agent
+responsibility after import. The question this answers: a
 guest's disk is a block-level diff against one base image, so it cannot be paired
 with a different Omarchy and it is 5 GB to copy. Both of those are properties of
 *how* state is stored, not of the state itself.
@@ -170,6 +171,13 @@ The database manager therefore carries its connections list; Fauxmarchy carries
 The archive is kilobytes for a declarative-only machine and as large as its data
 tier when a workspace holds real files — never 5 GB of system blocks.
 
+Export contains only the manifest files and content-addressed blobs. Import
+accepts a fresh or baseline-only state directory and rejects existing recorded
+changes or artifacts; it never overwrites a lived-in manifest. Neither command
+copies the home volume or credentials. Import materialises the recipe, after
+which the agent applies entries in dependency order and runs their `verify`
+commands.
+
 ## What this cannot cover
 
 - **Hand changes nobody recorded.** Drift detection narrows this to "we can see it
@@ -214,4 +222,3 @@ on a machine with no login and no files, and it shrinks the manifest's data tier
 because plugin source and workspace files would then survive with the home disk
 instead of needing blobs. Waiting only makes the migration more expensive. The
 system tier — packages, units, `/etc` — is unaffected either way.
-

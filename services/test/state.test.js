@@ -23,7 +23,7 @@ function sandbox() {
   const run = (args, opts = {}) => {
     try {
       const out = execFileSync(process.execPath, [SCRIPT, ...args], {
-        encoding: "utf8", env: { ...env, ...(opts.env || {}) },
+        encoding: "utf8", input: opts.input, env: { ...env, ...(opts.env || {}) },
       });
       return { code: 0, out };
     } catch (err) {
@@ -166,4 +166,41 @@ test("state: runtime files do not count as drift", () => {
   fs.writeFileSync(path.join(cfg, "ibus", "bus", "machine-id-unix-0"), "addr2");
   fs.writeFileSync(path.join(cfg, "app", "server.log"), "line2");
   assert.match(s.run(["check"]).out, /no drift/);
+});
+
+test("state: export/import carries the manifest and blobs, but not recorded changes over", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  const artifact = path.join(source.dir, "plugin.txt");
+  fs.writeFileSync(artifact, "portable plugin bytes\n");
+  assert.equal(source.run([
+    "record", "--area", "plugins", "--key", "demo", "--value", "enabled",
+    "--why", "kept for the fresh-machine restore", "--artifact", artifact,
+  ]).code, 0);
+
+  const archive = execFileSync(process.execPath, [SCRIPT, "export"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" },
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.ok(archive.length > 0, "export produced an archive");
+
+  const restored = sandbox();
+  const imported = restored.run(["import"], {
+    env: { PATH: "/usr/bin:/bin" },
+    input: archive,
+  });
+  assert.equal(imported.code, 0, imported.out);
+  const view = JSON.parse(restored.run(["show", "--json"]).out);
+  assert.equal(view.plugins.demo.value, "enabled");
+  const event = JSON.parse(fs.readFileSync(path.join(restored.stateDir, "journal.jsonl"), "utf8")
+    .trim().split("\n").find((line) => line.includes('"area":"plugins"')));
+  assert.match(event.artifact, /^blob:sha256:[0-9a-f]{64}$/);
+  assert.equal(fs.existsSync(path.join(restored.stateDir, "blobs", event.artifact.slice("blob:sha256:".length))), true);
+
+  const refused = source.run(["import"], {
+    env: { PATH: "/usr/bin:/bin" },
+    input: archive,
+  });
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /recorded changes/);
 });
