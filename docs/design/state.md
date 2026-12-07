@@ -3,7 +3,8 @@
 Status: agreed 2026-11-22. The first slice is implemented — `record_state`,
 baseline, `state check`, journal + materialised view, and blobs by hash. Private
 archive transport and the separate shareable recipe transport are implemented;
-convergence remains an agent responsibility after import. The question this answers: a
+version-2 directory recipes now apply and verify their declared capabilities in
+the guest. The question this answers: a
 guest's disk is a block-level diff against one base image, so it cannot be paired
 with a different Omarchy and it is 5 GB to copy. Both of those are properties of
 *how* state is stored, not of the state itself.
@@ -108,10 +109,10 @@ next turn receives one line naming them and the choice — record or revert.
 
 ```
 fresh image (derivable, from the repo)
-  → attach manifest + blobs
-  → agent applies entries in dependency order
-  → each entry's `verify` runs
-  → report: converged / failed / unverifiable
+  → attach a version-2 directory recipe + blobs
+  → resolve exact dependencies and apply owned files
+  → each recipe verification command runs in the guest
+  → report: archive integrity + installed functionality
 ```
 
 The report is the product, not the claim of success. An entry whose `verify`
@@ -120,9 +121,11 @@ marked unverifiable rather than assumed good. This is why the design asks for
 verifiable entries and why `record_state` nudges: *how would a fresh machine
 prove this is true?*
 
-Convergence is not deterministic and does not pretend to be. Two restores may
-differ in details that no `verify` covers — that is the accepted price of a
-kilobyte-scale manifest that survives a version change.
+Version-1 archive recipes remain declarative and require the caller to converge
+their entries. Version-2 directory recipes are deterministic about the files
+they own and record resolved package versions; personal files outside that owned
+set remain untouched. Two restores may still differ in details no `verify`
+covers — a check is evidence, not a claim of universal equivalence.
 
 ## Redaction
 
@@ -188,8 +191,20 @@ entries are preserved, and removed recipe entries are removed from the
 recipe-owned view. Both operations validate every artifact digest and write the
 new state through a same-filesystem, locked transaction. A crash leaves the
 previous state or a complete staged state recoverable before another import.
-The archive reconstructs the declarative manifest and artifacts; the agent
-still applies each entry and runs its `verify` command.
+The archive reconstructs the declarative manifest and artifacts. For an
+operational directory recipe, use the host workflow:
+
+```
+./open-computer verify ./recipes/demo
+./open-computer install ./recipes/demo fresh-agent
+./open-computer verify ./recipes/demo fresh-agent
+```
+
+The guest stores the persistent recipe id and resolved dependency versions in
+`~/.fauxmarchy/recipe-install.json`. A later install/update with another id is
+refused. File replacement is per-file atomic with rollback on failure, and an
+existing target without matching ownership is treated as personal state rather
+than overwritten.
 
 The private commands remain:
 
@@ -207,7 +222,7 @@ accepts a fresh or baseline-only state directory and rejects existing recorded
 changes or artifacts; it never overwrites a lived-in manifest. Neither command
 copies the home volume or credentials. Import materialises the recipe, after
 which the agent applies entries in dependency order and runs their `verify`
-commands.
+commands when the version-2 operational form is used.
 
 ## What this cannot cover
 

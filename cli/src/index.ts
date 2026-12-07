@@ -6,6 +6,7 @@ import { registerControlCommands } from './commands/control.js';
 import { registerBuildCommand } from './commands/build.js';
 import { registerStateCommand } from './commands/state.js';
 import { registerRecipeCommand } from './commands/recipe.js';
+import { registerInstallCommand } from './commands/install.js';
 
 const program = new Command();
 
@@ -25,5 +26,6 @@ registerControlCommands(program);
 registerBuildCommand(program);
 registerStateCommand(program);
 registerRecipeCommand(program);
+registerInstallCommand(program);
 
 program.parse(process.argv);

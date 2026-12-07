@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const { execFileSync, spawn } = require("node:child_process");
 
 const SCRIPT = path.join(__dirname, "..", "state", "oc-state.js");
 
@@ -31,6 +32,41 @@ function sandbox() {
     }
   };
   return { dir, env, run, stateDir: env.FAUXMARCHY_STATE_DIR };
+}
+
+function operationalArchive() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recipe-dir-"));
+  fs.mkdirSync(path.join(dir, "configuration", "portable"), { recursive: true });
+  const payload = path.join(dir, "configuration", "portable", "config.txt");
+  fs.writeFileSync(payload, "portable configuration\n");
+  const hash = crypto.createHash("sha256").update(fs.readFileSync(payload)).digest("hex");
+  fs.writeFileSync(path.join(dir, "recipe.json"), JSON.stringify({
+    format: "fauxmarchy-shareable-recipe",
+    version: 2,
+    id: "example.portable-agent",
+    name: "Portable example",
+    entries: [],
+    artifacts: [],
+    dependencies: [],
+    files: {
+      configuration: [{ source: "configuration/portable/config.txt", target: "~/.config/portable/config.txt", sha256: hash, mode: 0o644 }],
+      skills: [], integrations: [], artifacts: [],
+    },
+    verify: [{ name: "config", command: "test \"$(cat ~/.config/portable/config.txt)\" = \"portable configuration\"" }],
+  }, null, 2));
+  return execFileSync("tar", ["--zstd", "--create", "--file=-", "--sort=name", "--directory", dir, "recipe.json", "configuration/portable/config.txt"], {
+    env: { ...process.env, PATH: "/usr/bin:/bin" },
+  });
+}
+
+function runConcurrent(s, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [SCRIPT, ...args], { env: { ...s.env, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.on("close", (code) => resolve({ code, output }));
+  });
 }
 
 test("state: a record without a why is refused", () => {
@@ -304,5 +340,71 @@ test("state: a concurrent import is refused without touching the existing manife
     assert.equal(fs.existsSync(path.join(source.stateDir, "journal.jsonl")), true);
   } finally {
     fs.rmSync(lock, { force: true });
+  }
+});
+
+test("state: concurrent journal writers serialize without losing events", async () => {
+  const s = sandbox();
+  const results = await Promise.all(Array.from({ length: 12 }, (_, i) => runConcurrent(s, [
+    "record", "--area", "parallel", "--key", `worker-${i}`, "--value", String(i), "--why", "concurrent writer test",
+  ])));
+  assert.ok(results.every((result) => result.code === 0), results.map((result) => result.output).join("\n"));
+  const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(journal.length, 12);
+  assert.equal(new Set(journal.map((event) => event.key)).size, 12);
+});
+
+test("recipe: a directory recipe applies files, verifies functionality, and preserves ownership", () => {
+  const archive = operationalArchive();
+  const target = sandbox();
+  assert.equal(target.run(["baseline"]).code, 0);
+  let result = target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.readFileSync(path.join(target.dir, ".config", "portable", "config.txt"), "utf8"), "portable configuration\n");
+  const metadata = JSON.parse(fs.readFileSync(path.join(target.stateDir, "recipe-install.json"), "utf8"));
+  assert.equal(metadata.id, "example.portable-agent");
+  result = target.run(["recipe", "functional-verify", "--json"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /installed_functionality/);
+  fs.writeFileSync(path.join(target.dir, ".config", "personal.txt"), "keep me\n");
+  result = target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.readFileSync(path.join(target.dir, ".config", "personal.txt"), "utf8"), "keep me\n");
+});
+
+test("recipe: an operational update cannot replace another recipe's owned file", () => {
+  const first = operationalArchive();
+  const secondDir = fs.mkdtempSync(path.join(os.tmpdir(), "recipe-dir-"));
+  fs.mkdirSync(path.join(secondDir, "configuration", "portable"), { recursive: true });
+  const payload = path.join(secondDir, "configuration", "portable", "config.txt");
+  fs.writeFileSync(payload, "foreign configuration\n");
+  const hash = crypto.createHash("sha256").update(fs.readFileSync(payload)).digest("hex");
+  fs.writeFileSync(path.join(secondDir, "recipe.json"), JSON.stringify({
+    format: "fauxmarchy-shareable-recipe", version: 2, id: "other.recipe", name: "Other", entries: [], artifacts: [], dependencies: [],
+    files: { configuration: [{ source: "configuration/portable/config.txt", target: "~/.config/portable/config.txt", sha256: hash }], skills: [], integrations: [], artifacts: [] },
+    verify: [],
+  }));
+  const second = execFileSync("tar", ["--zstd", "--create", "--file=-", "--directory", secondDir, "recipe.json", "configuration/portable/config.txt"], { env: { ...process.env, PATH: "/usr/bin:/bin" } });
+  const target = sandbox();
+  assert.equal(target.run(["baseline"]).code, 0);
+  assert.equal(target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: first }).code, 0);
+  const refused = target.run(["recipe", "update"], { env: { PATH: "/usr/bin:/bin" }, input: second });
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /cannot update installed recipe|cannot overwrite/);
+});
+
+test("state: every state-directory replacement boundary recovers safely", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "export"], { env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024 });
+  for (const phase of ["prepared", "old-moved", "new-installed"]) {
+    const target = sandbox();
+    assert.equal(target.run(["baseline"]).code, 0, phase);
+    const failed = target.run(["import"], { env: { PATH: "/usr/bin:/bin", FAUXMARCHY_TEST_FAIL_COMMIT_PHASE: phase }, input: archive });
+    assert.notEqual(failed.code, 0, phase);
+    const recovered = target.run(["import"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+    assert.equal(recovered.code, 0, `${phase}: ${recovered.out}`);
+    assert.equal(fs.existsSync(path.join(target.stateDir, "state.yaml")), true, phase);
+    assert.equal(fs.readdirSync(path.dirname(target.stateDir)).filter((name) => name.startsWith(".oc-state-transaction-")).length, 0, phase);
   }
 });

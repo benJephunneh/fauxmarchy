@@ -51,7 +51,7 @@ interface CreateOptions {
 }
 
 /** Create an agent's overlay, key and record. Shared by `create` and `start`. */
-function createAgent(name: string, opts: CreateOptions) {
+export function createAgent(name: string, opts: CreateOptions) {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
     jsonErr('Invalid name. Use alphanumeric, dash, underscore.');
   }

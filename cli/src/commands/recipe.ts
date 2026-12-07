@@ -5,7 +5,8 @@ import { VM_USER } from '../config.js';
 import { agentExists, agentKeyPath, readAgentJson } from '../registry.js';
 import { isJsonMode, jsonErr, jsonOk, info } from '../output.js';
 import { setSshKey, sshOpts, waitForSsh } from '../ssh.js';
-import { verifyRecipeArchive } from '../recipe-format.js';
+import { readDirectoryRecipe, verifyRecipeArchive } from '../recipe-format.js';
+import { installDirectory } from './install.js';
 
 function prepare(name: string): ReturnType<typeof readAgentJson> {
   if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
@@ -74,6 +75,10 @@ export function registerRecipeCommand(program: Command): void {
         ? 'Install a recipe into a fresh or baseline-only agent'
         : 'Update an agent from a recipe while preserving personal state')
       .action((name: string, file: string) => {
+        if (fs.existsSync(file) && fs.lstatSync(file).isDirectory()) {
+          try { installDirectory(file, name, {}); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+          return;
+        }
         const agent = prepare(name);
         const result = importRemote(agent, command, file);
         if (result.status !== 0) jsonErr(`Could not ${command} recipe into '${name}': ${result.output.trim()}`);
@@ -86,6 +91,12 @@ export function registerRecipeCommand(program: Command): void {
     .description('Validate recipe structure, artifact digests, and credential boundaries locally')
     .action((file: string) => {
       try {
+        if (fs.existsSync(file) && fs.lstatSync(file).isDirectory()) {
+          const manifest = readDirectoryRecipe(file);
+          if (isJsonMode()) jsonOk({ valid: true, directory_integrity: true, id: manifest.id, entries: manifest.entries.length });
+          else info(`Recipe directory '${file}' is valid (${manifest.id}).`);
+          return;
+        }
         const manifest = verifyRecipeArchive(file);
         if (isJsonMode()) jsonOk({ valid: true, id: manifest.id, entries: manifest.entries.length, artifacts: manifest.artifacts.length });
         else info(`Recipe '${manifest.name}' is valid (${manifest.entries.length} entries, ${manifest.artifacts.length} artifacts).`);

@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
-import { VM_USER, SETUP_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable, ROOT } from '../config.js';
+import { VM_USER, SETUP_DIR, SERVICE_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable, ROOT } from '../config.js';
 import {
   agentExists, readAgentJson, agentEnvPath, agentKeyPath, baseSignature,
   pidfilePath, monitorSockPath,
@@ -125,6 +125,20 @@ function injectMailKey(name: string): void {
 function restartServiceInVm(name: string): void {
   const { ssh_port } = readAgentJson(name);
   sshRun(ssh_port, VM_USER, 'sudo systemctl restart open-computer', { silent: true });
+}
+
+/** Deploy the checked-out state tool using the same path used by `build`. */
+export function syncStateTool(name: string): boolean {
+  const { ssh_port } = readAgentJson(name);
+  const source = path.join(SERVICE_DIR, 'state', 'oc-state.js');
+  if (!fs.existsSync(source)) return false;
+  if (!scpTo(ssh_port, VM_USER, source, '/tmp/oc-state.js', { silent: true })) return false;
+  return sshRun(
+    ssh_port,
+    VM_USER,
+    'sudo install -m755 /tmp/oc-state.js /opt/open-computer/oc-state.js && sudo ln -sfn /opt/open-computer/oc-state.js /usr/local/bin/oc-state',
+    { silent: true },
+  ).ok;
 }
 
 export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Graphics } = {}): boolean {

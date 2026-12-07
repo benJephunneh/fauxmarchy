@@ -40,7 +40,10 @@ const CONFIG_DIR = path.join(os.homedir(), ".config");
 const ARCHIVE_REQUIRED = ["journal.jsonl", "state.yaml", "baseline.json"];
 const RECIPE_FORMAT = "fauxmarchy-shareable-recipe";
 const RECIPE_VERSION = 1;
+const OPERATIONAL_RECIPE_VERSION = 2;
 const RECIPE_FILE = "recipe.json";
+const RECIPE_INSTALL_FILE = "recipe-install.json";
+const RECIPE_FILE_KINDS = ["configuration", "skills", "integrations", "artifacts"];
 const IMPORT_LOCK = ".oc-state-import.lock";
 const TRANSACTION_PREFIX = ".oc-state-transaction-";
 
@@ -76,10 +79,12 @@ function lines(text) {
 // ─── the journal ────────────────────────────────────────────────────────────
 
 function append(event) {
-  ensureDir(STATE_DIR);
-  fs.appendFileSync(JOURNAL, JSON.stringify(event) + "\n");
-  materialise();
-  return event;
+  return withJournalLock(() => {
+    ensureDir(STATE_DIR);
+    fs.appendFileSync(JOURNAL, JSON.stringify(event) + "\n");
+    materialise();
+    return event;
+  });
 }
 
 function readJournal() {
@@ -441,6 +446,7 @@ function record({ area, key, value, why, verify, artifact, writer = "agent", sha
  */
 function archiveMembers() {
   const members = ARCHIVE_REQUIRED.filter((name) => fs.existsSync(path.join(STATE_DIR, name)));
+  if (fs.existsSync(path.join(STATE_DIR, RECIPE_INSTALL_FILE))) members.push(RECIPE_INSTALL_FILE);
   if (fs.existsSync(BLOBS)) members.push("blobs");
   const missing = ARCHIVE_REQUIRED.filter((name) => !members.includes(name));
   if (missing.length) {
@@ -504,7 +510,7 @@ function archiveEntries(archivePath) {
 }
 
 function isAllowedArchiveEntry(entry) {
-  return ARCHIVE_REQUIRED.includes(entry) || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
+  return ARCHIVE_REQUIRED.includes(entry) || entry === RECIPE_INSTALL_FILE || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
 }
 
 function readStrictJournal(file) {
@@ -554,6 +560,7 @@ function validateStateFiles(dir) {
 
 function validateExtractedState(dir) {
   const allowed = new Set(ARCHIVE_REQUIRED);
+  allowed.add(RECIPE_INSTALL_FILE);
   const names = fs.readdirSync(dir);
   for (const name of names) {
     if (name === "blobs") {
@@ -578,12 +585,15 @@ function validateExtractedState(dir) {
 
 function importTargetIsFresh() {
   if (!fs.existsSync(STATE_DIR)) return;
+  if (fs.existsSync(path.join(STATE_DIR, RECIPE_INSTALL_FILE))) {
+    throw new Error("refusing to replace a state manifest that contains an installed recipe");
+  }
   const events = readJournal();
   if (events.some((event) => event.kind !== "baseline")) {
     throw new Error("refusing to replace a state manifest that contains recorded changes");
   }
   const entries = fs.readdirSync(STATE_DIR);
-  const allowed = new Set([...ARCHIVE_REQUIRED, "blobs"]);
+  const allowed = new Set([...ARCHIVE_REQUIRED, RECIPE_INSTALL_FILE, "blobs"]);
   for (const entry of entries) {
     if (!allowed.has(entry)) throw new Error(`refusing to replace unexpected state entry: ${entry}`);
     if (entry === "blobs") {
@@ -682,6 +692,22 @@ function withStateLock(fn) {
   }
 }
 
+// Imports deliberately fail fast when another import owns the lock: replacing a
+// directory underneath an unknown writer would be unsafe. Ordinary journal
+// writers can wait, however; rejecting a record merely because another record is
+// materialising would turn safe serialization into lost user intent.
+function withJournalLock(fn) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      return withStateLock(fn);
+    } catch (error) {
+      if (!String(error?.message || error).includes("another state import is in progress")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  throw new Error("timed out waiting for the state journal writer lock");
+}
+
 function commitStateDirectory(stage) {
   const parent = stateParent();
   const suffix = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
@@ -692,14 +718,23 @@ function commitStateDirectory(stage) {
   const marker = { stateDir: STATE_DIR, stage, previous, phase: "prepared" };
   fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
   try {
+    if (process.env.FAUXMARCHY_TEST_FAIL_COMMIT_PHASE === "prepared") {
+      throw new Error("test failure at state replacement boundary: prepared");
+    }
     if (previous) {
       fs.renameSync(STATE_DIR, previous);
       marker.phase = "old-moved";
       fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
+      if (process.env.FAUXMARCHY_TEST_FAIL_COMMIT_PHASE === "old-moved") {
+        throw new Error("test failure at state replacement boundary: old-moved");
+      }
     }
     fs.renameSync(stage, STATE_DIR);
     marker.phase = "new-installed";
     fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
+    if (process.env.FAUXMARCHY_TEST_FAIL_COMMIT_PHASE === "new-installed") {
+      throw new Error("test failure at state replacement boundary: new-installed");
+    }
     if (previous && fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true });
     fs.rmSync(markerPath, { force: true });
   } catch (error) {
@@ -801,8 +836,8 @@ function recipeManifest(events = readJournal()) {
 }
 
 function validateRecipeManifest(manifest, directory = null) {
-  if (!manifest || manifest.format !== RECIPE_FORMAT || manifest.version !== RECIPE_VERSION) {
-    throw new Error(`unsupported recipe format (expected ${RECIPE_FORMAT} v${RECIPE_VERSION})`);
+  if (!manifest || manifest.format !== RECIPE_FORMAT || ![RECIPE_VERSION, OPERATIONAL_RECIPE_VERSION].includes(manifest.version)) {
+    throw new Error(`unsupported recipe format (expected ${RECIPE_FORMAT} v${RECIPE_VERSION} or v${OPERATIONAL_RECIPE_VERSION})`);
   }
   if (typeof manifest.id !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(manifest.id)) {
     throw new Error("recipe id must contain only letters, numbers, '.', '_', ':' or '-'");
@@ -840,6 +875,46 @@ function validateRecipeManifest(manifest, directory = null) {
     const secret = containsSecret(entry.value) || containsSecret(entry.why, "why") || containsSecret(entry.verify, "verify");
     if (secret) throw new Error(`recipe entry ${identity} contains credential-shaped data; credentials must be re-obtained on the new agent`);
   }
+  if (manifest.version === OPERATIONAL_RECIPE_VERSION) {
+    if (!Array.isArray(manifest.dependencies)) throw new Error("operational recipe dependencies must be an array");
+    for (const dependency of manifest.dependencies) {
+      if (!dependency || dependency.manager !== "pacman" || typeof dependency.name !== "string" || !/^[A-Za-z0-9@+_.-]+$/.test(dependency.name) || typeof dependency.version !== "string" || !/^[A-Za-z0-9@+_.:-]+$/.test(dependency.version)) {
+        throw new Error("operational recipe dependencies must contain exact pacman name/version pairs");
+      }
+    }
+    if (!manifest.files || typeof manifest.files !== "object") throw new Error("operational recipe files are missing");
+    for (const kind of RECIPE_FILE_KINDS) {
+      if (!Array.isArray(manifest.files[kind])) throw new Error(`operational recipe files.${kind} must be an array`);
+      const seenFiles = new Set();
+      for (const file of manifest.files[kind]) {
+        if (!file || typeof file !== "object") throw new Error(`operational recipe files.${kind} contains an invalid entry`);
+        if (typeof file.source !== "string" || path.posix.isAbsolute(file.source) || file.source.includes("\\") || path.posix.normalize(file.source) !== file.source || !file.source.startsWith(`${kind}/`)) throw new Error(`operational recipe files.${kind} contains an unsafe source`);
+        if (seenFiles.has(file.source)) throw new Error(`operational recipe files.${kind} contains a duplicate source`);
+        seenFiles.add(file.source);
+        if (typeof file.target !== "string" || !file.target.startsWith("~/") || path.posix.isAbsolute(file.target.slice(2)) || file.target.slice(2).includes("..") || file.target === "~/.fauxmarchy" || file.target.startsWith("~/.fauxmarchy/")) throw new Error(`operational recipe files.${kind} contains an unsafe target`);
+        if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new Error(`operational recipe files.${kind} contains an invalid digest`);
+        if (file.mode !== undefined && (!Number.isInteger(file.mode) || file.mode < 0 || file.mode > 0o777)) throw new Error(`operational recipe files.${kind} contains an invalid mode`);
+        if (directory) {
+          const full = path.join(directory, file.source);
+          if (!fs.existsSync(full) || !fs.lstatSync(full).isFile()) throw new Error(`operational recipe is missing ${file.source}`);
+          if (fs.lstatSync(full).isSymbolicLink() || sha256File(full) !== file.sha256) throw new Error(`operational recipe digest does not match ${file.source}`);
+          const content = fs.readFileSync(full).toString("utf8");
+          if (SECRET_VALUE.some((re) => re.test(content))) throw new Error(`operational recipe file ${file.source} contains credential-shaped data`);
+        }
+      }
+    }
+    if (manifest.verify !== undefined) {
+      if (!Array.isArray(manifest.verify)) throw new Error("operational recipe verify must be an array");
+      for (const check of manifest.verify) {
+        if (!check || typeof check.name !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(check.name) || typeof check.command !== "string" || !check.command.trim() || check.command.length > 1000) throw new Error("operational recipe contains an invalid verification command");
+        if (check.timeout_ms !== undefined && (!Number.isInteger(check.timeout_ms) || check.timeout_ms < 1 || check.timeout_ms > 120000)) throw new Error(`operational recipe verification ${check.name} has an invalid timeout`);
+        if (containsSecret(check.command, "command")) throw new Error(`operational recipe verification ${check.name} contains credential-shaped data`);
+      }
+    }
+    if (containsSecret({ id: manifest.id, name: manifest.name, dependencies: manifest.dependencies, files: manifest.files, verify: manifest.verify })) {
+      throw new Error("operational recipe contains credential-shaped data; credentials must be re-obtained on the new agent");
+    }
+  }
   if (directory) {
     for (const hash of artifactSet) {
       const file = path.join(directory, "blobs", hash);
@@ -853,7 +928,9 @@ function validateRecipeManifest(manifest, directory = null) {
 function recipeArchiveEntries(archivePath) {
   const entries = archiveEntries(archivePath);
   for (const entry of entries) {
-    if (entry !== RECIPE_FILE && entry !== "blobs" && entry !== "blobs/" && !/^blobs\/[0-9a-f]{64}$/.test(entry)) {
+    if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Error("recipe archive contains an unsupported or unsafe path");
+    const operational = RECIPE_FILE_KINDS.some((kind) => entry === kind || entry === `${kind}/` || entry.startsWith(`${kind}/`));
+    if (entry !== RECIPE_FILE && entry !== "blobs" && entry !== "blobs/" && !/^blobs\/[0-9a-f]{64}$/.test(entry) && !operational) {
       throw new Error("recipe archive contains an unsupported or unsafe path");
     }
   }
@@ -882,6 +959,8 @@ function extractRecipeArchive(archivePath, directory) {
           throw new Error(`recipe archive contains an invalid artifact entry: ${blob}`);
         }
       }
+    } else if (RECIPE_FILE_KINDS.includes(name)) {
+      if (!fs.lstatSync(full).isDirectory()) throw new Error(`recipe archive contains a non-directory ${name} entry`);
     } else if (name !== RECIPE_FILE || !fs.lstatSync(full).isFile()) {
       throw new Error(`recipe archive contains an invalid entry: ${name}`);
     }
@@ -889,6 +968,12 @@ function extractRecipeArchive(archivePath, directory) {
   let manifest;
   try { manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { throw new Error("recipe.json is not valid JSON"); }
   validateRecipeManifest(manifest, directory);
+  if (manifest.version === OPERATIONAL_RECIPE_VERSION) {
+    for (const kind of RECIPE_FILE_KINDS) for (const file of manifest.files[kind]) {
+      const full = path.join(directory, file.source);
+      if (!fs.existsSync(full) || !fs.lstatSync(full).isFile() || fs.lstatSync(full).isSymbolicLink()) throw new Error(`recipe archive contains an invalid file: ${file.source}`);
+    }
+  }
   return manifest;
 }
 
@@ -988,6 +1073,9 @@ function applyRecipeToStage(manifest, extracted, stage, mode) {
   for (const [identity, entry] of desired) {
     const [area, key] = identity.split("\u0000");
     const current = state[area]?.[key];
+    if (current && current.shareable === true && current.recipe_id && current.recipe_id !== manifest.id) {
+      throw new Error(`recipe ${manifest.id} cannot overwrite ${area}.${key}; it belongs to recipe ${current.recipe_id}`);
+    }
     if (current && current.shareable !== true) continue; // update never overwrites personal state
     if (current && current.recipe_id === manifest.id && JSON.stringify(recipeEntry(current, area, key)) === JSON.stringify(entry)) continue;
     events.push({
@@ -1015,6 +1103,158 @@ function applyRecipeToStage(manifest, extracted, stage, mode) {
   if (fs.existsSync(path.join(stage, "baseline.json"))) validateStateFiles(stage);
 }
 
+function recipeInstallMetadata() {
+  const file = path.join(STATE_DIR, RECIPE_INSTALL_FILE);
+  if (!fs.existsSync(file)) return null;
+  let metadata;
+  try { metadata = JSON.parse(fs.readFileSync(file, "utf8")); } catch { throw new Error("installed recipe metadata is not valid JSON"); }
+  if (!metadata || typeof metadata.id !== "string") throw new Error("installed recipe metadata is invalid");
+  return metadata;
+}
+
+function homeTarget(target) {
+  if (typeof target !== "string" || !target.startsWith("~/")) throw new Error("recipe targets must be below the guest home");
+  const relative = path.posix.normalize(target.slice(2));
+  if (!relative || relative === "." || relative.startsWith("../") || relative.includes("/../") || relative === ".fauxmarchy" || relative.startsWith(".fauxmarchy/")) throw new Error(`unsafe recipe target: ${target}`);
+  const home = path.resolve(os.homedir());
+  const resolved = path.resolve(home, relative);
+  if (resolved !== home && !resolved.startsWith(`${home}${path.sep}`)) throw new Error(`unsafe recipe target: ${target}`);
+  return resolved;
+}
+
+function packageVersion(name) {
+  try {
+    const output = execFileSync("pacman", ["-Q", name], { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const fields = output.split(/\s+/);
+    return fields[0] === name && fields.length > 1 ? fields.slice(1).join(" ") : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveRecipeDependencies(manifest) {
+  const resolved = [];
+  for (const dependency of manifest.dependencies || []) {
+    const installed = packageVersion(dependency.name);
+    if (installed !== dependency.version) {
+      const result = spawnSync("sudo", ["pacman", "-S", "--needed", "--noconfirm", `${dependency.name}=${dependency.version}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+      if (result.status !== 0) throw new Error(`could not install ${dependency.name}=${dependency.version}: ${String(result.stderr || result.stdout || "pacman failed").trim()}`);
+    }
+    const actual = packageVersion(dependency.name);
+    if (actual !== dependency.version) throw new Error(`dependency ${dependency.name} resolved to ${actual || "missing"}, expected ${dependency.version}`);
+    resolved.push({ ...dependency, resolved_version: actual });
+  }
+  return resolved;
+}
+
+function metadataFiles(metadata) {
+  return new Map((metadata?.files || []).map((file) => [file.target, file]));
+}
+
+function applyRecipeFiles(manifest, extracted, previous) {
+  const desired = [];
+  for (const kind of RECIPE_FILE_KINDS) for (const file of manifest.files?.[kind] || []) desired.push({ ...file, kind });
+  const owners = metadataFiles(previous);
+  const backups = [];
+  const created = [];
+  const applied = [];
+  try {
+    for (const file of desired) {
+      const source = path.join(extracted, file.source);
+      const target = homeTarget(file.target);
+      if (!fs.existsSync(source) || !fs.lstatSync(source).isFile() || fs.lstatSync(source).isSymbolicLink() || sha256File(source) !== file.sha256) throw new Error(`recipe file failed digest validation: ${file.source}`);
+      const existing = fs.existsSync(target) ? fs.lstatSync(target) : null;
+      if (existing && !existing.isFile()) throw new Error(`recipe target is not a regular file: ${file.target}`);
+      if (existing && sha256File(target) === file.sha256) {
+        if (file.mode !== undefined) fs.chmodSync(target, file.mode);
+        applied.push({ target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
+        continue;
+      }
+      const owner = owners.get(file.target);
+      if (existing && (!owner || owner.recipe_id !== manifest.id)) throw new Error(`refusing to overwrite existing personal or foreign file: ${file.target}`);
+      const parent = path.dirname(target);
+      ensureDir(parent);
+      const temporary = path.join(parent, `.oc-recipe-file-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+      fs.copyFileSync(source, temporary);
+      if (file.mode !== undefined) fs.chmodSync(temporary, file.mode);
+      if (existing) {
+        const backup = path.join(parent, `.oc-recipe-backup-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+        fs.renameSync(target, backup);
+        backups.push({ target, backup });
+      } else created.push(target);
+      fs.renameSync(temporary, target);
+      applied.push({ target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
+    }
+    for (const backup of backups) fs.rmSync(backup.backup, { force: true });
+    return applied;
+  } catch (error) {
+    for (const target of created) fs.rmSync(target, { force: true });
+    for (const backup of backups) {
+      if (fs.existsSync(backup.target)) fs.rmSync(backup.target, { force: true });
+      if (fs.existsSync(backup.backup)) fs.renameSync(backup.backup, backup.target);
+    }
+    throw error;
+  }
+}
+
+function verifyInstalledRecipe(manifest) {
+  const checks = [];
+  for (const check of manifest.verify || []) {
+    const result = spawnSync("/bin/sh", ["-lc", check.command], { cwd: os.homedir(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: check.timeout_ms || 20000 });
+    if (result.status !== 0) throw new Error(`recipe verification ${check.name} failed: ${String(result.stderr || result.stdout || "command failed").trim().slice(0, 400)}`);
+    checks.push({ name: check.name, status: "passed" });
+  }
+  return checks;
+}
+
+function applyOperationalRecipe(manifest, extracted, mode) {
+  const previous = recipeInstallMetadata();
+  if (previous && previous.id !== manifest.id) throw new Error(`recipe ${manifest.id} cannot update installed recipe ${previous.id}`);
+  if (mode === "install" && previous && previous.id !== manifest.id) throw new Error(`recipe install would replace installed recipe ${previous.id}`);
+  const resolvedDependencies = resolveRecipeDependencies(manifest);
+  const files = applyRecipeFiles(manifest, extracted, previous);
+  const verification = verifyInstalledRecipe(manifest);
+  return {
+    format: "fauxmarchy-installed-recipe",
+    version: 1,
+    id: manifest.id,
+    name: manifest.name,
+    installed_at: new Date().toISOString(),
+    dependencies: resolvedDependencies,
+    files,
+    verification,
+    verification_plan: manifest.verify || [],
+  };
+}
+
+function functionalVerifyRecipe(inputFd = 0) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-recipe-functional-"));
+  const archivePath = path.join(tempRoot, "recipe.tar.zst");
+  const extracted = path.join(tempRoot, "recipe");
+  fs.mkdirSync(extracted, { mode: 0o700 });
+  try {
+    copyFd(inputFd, archivePath);
+    const manifest = extractRecipeArchive(archivePath, extracted);
+    if (manifest.version !== OPERATIONAL_RECIPE_VERSION) throw new Error("functional verification requires a version 2 operational recipe");
+    const installed = recipeInstallMetadata();
+    if (!installed) throw new Error("recipe has not been installed");
+    if (installed.id !== manifest.id) throw new Error(`installed recipe is ${installed.id}, requested ${manifest.id}`);
+    for (const kind of RECIPE_FILE_KINDS) for (const file of manifest.files[kind]) {
+      const target = homeTarget(file.target);
+      if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || sha256File(target) !== file.sha256) throw new Error(`installed ${kind} file is missing or changed: ${file.target}`);
+    }
+    for (const dependency of manifest.dependencies || []) {
+      const actual = packageVersion(dependency.name);
+      const recorded = (installed.dependencies || []).find((item) => item.name === dependency.name);
+      if (actual !== dependency.version || !recorded || recorded.resolved_version !== dependency.version) throw new Error(`installed dependency ${dependency.name} is not at the resolved recipe version`);
+    }
+    const verification = verifyInstalledRecipe(manifest);
+    return { id: manifest.id, archive_integrity: true, installed_functionality: true, verification };
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 function installRecipe(inputFd = 0, mode = "install") {
   return withStateLock(() => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-recipe-import-"));
@@ -1027,6 +1267,8 @@ function installRecipe(inputFd = 0, mode = "install") {
       const manifest = extractRecipeArchive(archivePath, extracted);
       copyStateDirectory(stage);
       applyRecipeToStage(manifest, extracted, stage, mode);
+      const metadata = manifest.version === OPERATIONAL_RECIPE_VERSION ? applyOperationalRecipe(manifest, extracted, mode) : null;
+      if (metadata) fs.writeFileSync(path.join(stage, RECIPE_INSTALL_FILE), JSON.stringify(metadata, null, 2) + "\n", { mode: 0o600 });
       commitStateDirectory(stage);
       return manifest;
     } finally {
@@ -1120,6 +1362,12 @@ function main() {
         console.error(`${subcommand === "install" ? "installed" : "updated"} recipe ${manifest.id} into ${STATE_DIR}`);
         return 0;
       }
+      if (subcommand === "functional-verify") {
+        const result = functionalVerifyRecipe();
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        else console.error(`verified installed functionality for recipe ${result.id}`);
+        return 0;
+      }
       if (subcommand === "diff") {
         const manifest = verifyRecipeArchive();
         const diff = diffRecipe(manifest);
@@ -1133,7 +1381,7 @@ function main() {
         }
         return 0;
       }
-      console.error("usage: oc-state recipe init|install|update|export|verify|diff");
+      console.error("usage: oc-state recipe init|install|update|export|verify|functional-verify|diff");
       return 2;
     }
     default:
@@ -1148,7 +1396,7 @@ module.exports = {
   buildInventory, imageId, ensureBaseline, readBaseline, computeDrift, report,
   record, looksSecret, containsSecret, archiveMembers, exportState, archiveEntries, importState,
   recipeManifest, recipeEntries, validateRecipeManifest, exportRecipe, verifyRecipeArchive,
-  diffRecipe, installRecipe,
+  diffRecipe, installRecipe, functionalVerifyRecipe, recipeInstallMetadata,
 };
 
 if (require.main === module) {

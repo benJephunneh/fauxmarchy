@@ -18,6 +18,7 @@ export function sshKeyArgs(): string[] {
 // module loads, so a module-level constant would freeze an empty key list.
 export function sshOpts(): string[] {
   return [
+    ...(process.env.OPEN_COMPUTER_SSH_CONFIG ? ['-F', process.env.OPEN_COMPUTER_SSH_CONFIG] : []),
     ...sshKeyArgs(),
     '-o', 'StrictHostKeyChecking=no',
     '-o', 'UserKnownHostsFile=/dev/null',

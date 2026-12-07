@@ -478,7 +478,7 @@ be converged to it later. `docs/design/state.md` is the design; this is what
 exists today.
 
 `oc-state` (in the guest at `/usr/local/bin/oc-state`, source
-`services/state/oc-state.js`) keeps three things in `~/.fauxmarchy/`:
+`services/state/oc-state.js`) keeps these things in `~/.fauxmarchy/`:
 
 - `journal.jsonl` — append-only events, the truth. `{ts, writer, area, key,
   value, why, verify, artifact}`; later events for an area/key win, all are kept.
@@ -486,6 +486,8 @@ exists today.
 - `baseline.json` — packages, enabled units, and hashes of `~/.config` as they
   were when this machine was born.
 - `blobs/<sha256>` — anything that must travel as bytes, addressed by content.
+- `recipe-install.json` — the distinct installed recipe id, resolved dependency
+  versions, owned files and the last functional verification result.
 
 Rules the tool enforces rather than suggests:
 
@@ -505,9 +507,29 @@ Rules the tool enforces rather than suggests:
 
 Shareable recipe exports are a separate, opt-in surface. `record_state` accepts
 `shareable: true` only for entries safe to publish; it is false by default.
-Recipes contain `recipe.json` and referenced content-addressed blobs, never the
-private journal history, baseline inventory, unmarked personal state, home
-volume, or credentials. Use the lifecycle commands below for a public recipe:
+Archive recipes contain `recipe.json` and referenced content-addressed blobs,
+never the private journal history, baseline inventory, unmarked personal state,
+home volume, or credentials. A directory recipe is the operational form: its
+version-2 `recipe.json` contains exact pacman name/version pairs, and each
+configuration, skill, integration or artifact file has a source path, a
+home-scoped target and a sha256. Its `verify` commands run inside the guest.
+
+The directory workflow creates a guest from the existing provisioned base when
+needed, then installs and verifies the recipe without a golden-image rebuild:
+
+```
+./open-computer verify ./recipes/demo                 # directory/archive integrity only
+./open-computer install ./recipes/demo [agent-name]   # create or update, then verify in guest
+./open-computer verify ./recipes/demo agent-name      # integrity + installed functionality
+```
+
+For example, a directory contains `recipe.json` plus only the files named by
+its manifest under `configuration/`, `skills/`, `integrations/` and
+`artifacts/`. Credential-shaped manifest values and payloads are rejected.
+Updates own only the files recorded in `recipe-install.json`; an existing
+personal file or a different recipe's file is never overwritten.
+
+The original archive lifecycle remains available for explicit shareable state:
 
 ```
 ./open-computer recipe init agent shared.recipe.tar.zst
@@ -521,7 +543,10 @@ volume, or credentials. Use the lifecycle commands below for a public recipe:
 `install` is safe to repeat for the same recipe and refuses to overwrite
 unmarked personal state; `update` preserves that state while reconciling entries
 owned by the recipe. Archive staging is locked and same-filesystem so interrupted
-or concurrent imports do not expose a partial manifest.
+or concurrent imports do not expose a partial manifest. Journal writers wait for
+the same lock, so concurrent records remain append-only rather than losing one
+another. Archive `recipe verify` reports integrity; `verify` with an agent name
+also runs the manifest's functional checks in that guest.
 
 The obligation lives in the shared system prompt, which the Codex harness writes
 into `~/.codex/AGENTS.md` — so it travels with the turn rather than depending on
@@ -555,10 +580,10 @@ The archive contains `journal.jsonl`, its generated `state.yaml`, the source
 `baseline.json`, and content-addressed `blobs/`. It never contains the home
 volume, host authentication, guest-injected credentials, or arbitrary files.
 Import is deliberately limited to a fresh or baseline-only state directory; it
-refuses to replace recorded changes or existing artifacts. It materialises the
-recipe, but does not execute the entries: the agent still converges the fresh
-machine and runs each entry's `verify` command as described in
-`docs/design/state.md`.
+refuses to replace recorded changes or existing artifacts. Version-1 archive
+recipes materialise declarations and blobs. Version-2 directory recipes also
+apply their declared files, resolve exact dependencies, and run functional
+checks in the guest.
 
 ## Credentials that must outlive the disk they would otherwise live on
 
