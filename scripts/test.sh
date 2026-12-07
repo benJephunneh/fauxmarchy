@@ -15,7 +15,7 @@ run() {
   fi
 }
 
-run "CLI unit tests" bash -c 'set -o pipefail; cd cli && npm test 2>&1 | tail -6'
+run "CLI unit tests" bash -c 'cd cli && npm test'
 run "service tests" bash -c '
   set -u
   cd services
