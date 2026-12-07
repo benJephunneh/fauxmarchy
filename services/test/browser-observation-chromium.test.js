@@ -80,6 +80,51 @@ async function waitForProcessGroupExit(pid, timeoutMs = 10000) {
   throw new Error("Chromium process group did not exit");
 }
 
+function profileProcessIds(profile) {
+  let entries;
+  try {
+    entries = fs.readdirSync("/proc", { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const pids = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
+    try {
+      const command = fs.readFileSync(`/proc/${entry.name}/cmdline`, "utf8");
+      if (command.includes(profile)) pids.push(Number(entry.name));
+    } catch {
+      // Processes can disappear between the directory scan and cmdline read.
+    }
+  }
+  return pids;
+}
+
+async function waitForChromiumCleanup(pid, profile, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const processPid of profileProcessIds(profile)) {
+      if (processPid === process.pid) continue;
+      try {
+        process.kill(processPid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+
+    let groupAlive = false;
+    try {
+      process.kill(-pid, 0);
+      groupAlive = true;
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    if (!groupAlive && profileProcessIds(profile).length === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Chromium processes did not release the temporary profile");
+}
+
 function cdpClient(wsUrl) {
   const socket = new globalThis.WebSocket(wsUrl);
   const pending = new Map();
@@ -237,6 +282,11 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
     assert.equal(read.main.includes("Open password manager"), true, "page-read lost ordinary control label");
     assert.equal(read.descendant.includes("[redacted sensitive text]"), true, "marked ancestor was not inherited");
   } finally {
+    try {
+      await cdp?.call("Browser.close");
+    } catch {
+      // The browser may already have exited after an assertion failure.
+    }
     cdp?.close();
     const chromiumPid = chromium.pid;
     if (chromiumPid && chromium.exitCode === null && chromium.signalCode === null) {
@@ -247,12 +297,15 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
       }
     }
     await chromiumExit;
-    if (chromiumPid) await waitForProcessGroupExit(chromiumPid);
+    if (chromiumPid) {
+      await waitForProcessGroupExit(chromiumPid);
+      await waitForChromiumCleanup(chromiumPid, profile);
+    }
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(profile, {
       recursive: true,
       force: true,
-      maxRetries: 30,
+      maxRetries: 120,
       retryDelay: 100,
     });
   }
