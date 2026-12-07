@@ -66,6 +66,20 @@ async function waitFor(read, timeoutMs = 15000) {
   throw lastError || new Error("timed out");
 }
 
+async function waitForProcessGroupExit(pid, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(-pid, 0);
+    } catch (error) {
+      if (error.code === "ESRCH") return;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Chromium process group did not exit");
+}
+
 function cdpClient(wsUrl) {
   const socket = new globalThis.WebSocket(wsUrl);
   const pending = new Map();
@@ -156,7 +170,7 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profile}`,
     pageUrl,
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
   chromium.stderr.resume();
   const chromiumExit = new Promise((resolve) => chromium.once("exit", resolve));
 
@@ -224,11 +238,16 @@ test("Chromium redacts nested sensitive descendants and preserves ordinary sibli
     assert.equal(read.descendant.includes("[redacted sensitive text]"), true, "marked ancestor was not inherited");
   } finally {
     cdp?.close();
-    chromium.kill("SIGKILL");
-    await Promise.race([
-      chromiumExit,
-      new Promise((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    const chromiumPid = chromium.pid;
+    if (chromiumPid && chromium.exitCode === null && chromium.signalCode === null) {
+      try {
+        process.kill(-chromiumPid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+    await chromiumExit;
+    if (chromiumPid) await waitForProcessGroupExit(chromiumPid);
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(profile, {
       recursive: true,

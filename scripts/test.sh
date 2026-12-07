@@ -16,7 +16,19 @@ run() {
 }
 
 run "CLI unit tests" bash -c 'set -o pipefail; cd cli && npm test 2>&1 | tail -6'
-run "service tests" bash -c 'set -o pipefail; cd services && node --test test/*.test.js 2>&1 | tail -6'
+run "service tests" bash -c '
+  set -u
+  cd services
+  status=0
+  for test_file in test/*.test.js; do
+    if node --test --test-reporter=spec "$test_file"; then
+      :
+    else
+      status=1
+    fi
+  done
+  exit "$status"
+'
 run "provision.sh syntax" bash -n master/setup/provision.sh
 run "guest script syntax" bash -c 'for f in master/setup/guest/*; do bash -n "$f" || exit 1; done'
 run "pi symlink regression" bash master/setup/tests/pi-symlink.sh
