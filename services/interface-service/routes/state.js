@@ -37,6 +37,8 @@ function registerStateRoutes(app) {
         verify: body.verify,
         artifact: body.artifact,
         writer: body.writer || "service",
+        shareable: body.shareable === true,
+        recipe_id: body.recipe_id || null,
       });
       res.json({ ok: true, event, state: currentState() });
     } catch (err) {

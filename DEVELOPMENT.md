@@ -503,6 +503,26 @@ Rules the tool enforces rather than suggests:
   MCP tool, the service through `POST /api/v1/state` (mail, model, plugin
   toggles come from the UI, and the service is the only one that knows).
 
+Shareable recipe exports are a separate, opt-in surface. `record_state` accepts
+`shareable: true` only for entries safe to publish; it is false by default.
+Recipes contain `recipe.json` and referenced content-addressed blobs, never the
+private journal history, baseline inventory, unmarked personal state, home
+volume, or credentials. Use the lifecycle commands below for a public recipe:
+
+```
+./open-computer recipe init agent shared.recipe.tar.zst
+./open-computer recipe install fresh-agent shared.recipe.tar.zst
+./open-computer recipe update lived-in-agent shared.recipe.tar.zst
+./open-computer recipe export agent shared.recipe.tar.zst
+./open-computer recipe verify shared.recipe.tar.zst
+./open-computer recipe diff agent shared.recipe.tar.zst
+```
+
+`install` is safe to repeat for the same recipe and refuses to overwrite
+unmarked personal state; `update` preserves that state while reconciling entries
+owned by the recipe. Archive staging is locked and same-filesystem so interrupted
+or concurrent imports do not expose a partial manifest.
+
 The obligation lives in the shared system prompt, which the Codex harness writes
 into `~/.codex/AGENTS.md` — so it travels with the turn rather than depending on
 the agent remembering a file. `state_check` is the tool that distrusts all of

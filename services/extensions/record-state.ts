@@ -36,7 +36,8 @@ export default function (pi: ExtensionAPI) {
       "`why` is required: it is the whole reason this exists rather than a diff. `verify` should be a shell " +
       "command that fails when the state is wrong (e.g. 'codex login status | grep -q Logged'). " +
       "Never record passwords, tokens or keys: name the credential instead and it is re-obtained by logging " +
-      "in on restore. For a plugin or file that must travel as bytes, pass its path as `artifact`.",
+      "in on restore. For a plugin or file that must travel as bytes, pass its path as `artifact`. " +
+      "Set `shareable` only for entries safe to publish in a recipe; it is false by default.",
     parameters: Type.Object({
       area: Type.String({
         description: "Which part of the machine: mail, model, plugins, desktop, packages, network…",
@@ -54,11 +55,17 @@ export default function (pi: ExtensionAPI) {
           description: "Path to a file that must travel as bytes (plugin source, config bundle). Copied into blobs/ by hash.",
         }),
       ),
+      shareable: Type.Optional(
+        Type.Boolean({
+          description: "Opt this entry into public recipe exports. Leave false for personal or private state.",
+        }),
+      ),
     }),
     async execute(_id, params) {
       const args = ["record", "--area", params.area, "--key", params.key, "--value", params.value, "--why", params.why];
       if (params.verify) args.push("--verify", params.verify);
       if (params.artifact) args.push("--artifact", params.artifact);
+      if (params.shareable) args.push("--shareable");
       const res = ocState(args);
       if (!res.ok) return text(`Could not record state: ${res.out}`);
       return text(

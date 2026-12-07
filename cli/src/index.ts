@@ -5,6 +5,7 @@ import { registerAgentCommands } from './commands/agents.js';
 import { registerControlCommands } from './commands/control.js';
 import { registerBuildCommand } from './commands/build.js';
 import { registerStateCommand } from './commands/state.js';
+import { registerRecipeCommand } from './commands/recipe.js';
 
 const program = new Command();
 
@@ -23,5 +24,6 @@ registerAgentCommands(program);
 registerControlCommands(program);
 registerBuildCommand(program);
 registerStateCommand(program);
+registerRecipeCommand(program);
 
 program.parse(process.argv);

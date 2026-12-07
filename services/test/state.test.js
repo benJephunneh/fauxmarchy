@@ -204,3 +204,105 @@ test("state: export/import carries the manifest and blobs, but not recorded chan
   assert.notEqual(refused.code, 0);
   assert.match(refused.out, /recorded changes/);
 });
+
+test("recipe: export contains only opted-in entries and verifies artifact digests", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  const artifact = path.join(source.dir, "plugin.txt");
+  fs.writeFileSync(artifact, "shareable plugin bytes\n");
+  assert.equal(source.run([
+    "record", "--area", "plugins", "--key", "demo", "--value", "enabled",
+    "--why", "safe plugin for every agent", "--artifact", artifact, "--shareable",
+  ]).code, 0);
+  assert.equal(source.run([
+    "record", "--area", "mail", "--key", "address", "--value", "private@example.test",
+    "--why", "personal inbox address",
+  ]).code, 0);
+
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const names = execFileSync("tar", ["--zstd", "--list", "--file=-"], { input: archive, encoding: "utf8" });
+  assert.match(names, /recipe\.json/);
+  assert.doesNotMatch(names, /journal\.jsonl|state\.yaml|baseline\.json/);
+
+  const verified = source.run(["recipe", "verify", "--json"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(verified.code, 0, verified.out);
+  const manifest = JSON.parse(verified.out);
+  assert.equal(manifest.entries.length, 1);
+  assert.equal(manifest.entries[0].area, "plugins");
+  assert.equal(manifest.artifacts.length, 1);
+});
+
+test("recipe: install is idempotent and update preserves private state", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  assert.equal(source.run([
+    "record", "--area", "desktop", "--key", "theme", "--value", "tokyo",
+    "--why", "shared desktop preference", "--shareable",
+  ]).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+
+  const restored = sandbox();
+  assert.equal(restored.run(["baseline"]).code, 0);
+  let result = restored.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  result = restored.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  const journal = fs.readFileSync(path.join(restored.stateDir, "journal.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(journal.filter((event) => event.area === "desktop" && event.key === "theme").length, 1);
+
+  assert.equal(restored.run([
+    "record", "--area", "mail", "--key", "address", "--value", "private@example.test",
+    "--why", "personal state must survive recipe updates",
+  ]).code, 0);
+  const updatedSource = sandbox();
+  assert.equal(updatedSource.run(["baseline"]).code, 0);
+  assert.equal(updatedSource.run([
+    "record", "--area", "desktop", "--key", "theme", "--value", "gruvbox",
+    "--why", "updated shared desktop preference", "--shareable",
+  ]).code, 0);
+  const updatedArchive = execFileSync(process.execPath, [SCRIPT, "recipe", "export"], {
+    env: { ...updatedSource.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  result = restored.run(["recipe", "update"], { env: { PATH: "/usr/bin:/bin" }, input: updatedArchive });
+  assert.equal(result.code, 0, result.out);
+  const state = JSON.parse(restored.run(["show", "--json"]).out);
+  assert.equal(state.desktop.theme.value, "gruvbox");
+  assert.equal(state.mail.address.value, "private@example.test");
+});
+
+test("state: private import stages on the state filesystem, not /tmp", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "export"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const restored = sandbox();
+  const imported = restored.run(["import"], {
+    env: { PATH: "/usr/bin:/bin", TMPDIR: "/dev/shm" }, input: archive,
+  });
+  assert.equal(imported.code, 0, imported.out);
+  assert.equal(fs.existsSync(path.join(restored.stateDir, "state.yaml")), true);
+});
+
+test("state: a concurrent import is refused without touching the existing manifest", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "export"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const lock = path.join(path.dirname(source.stateDir), ".oc-state-import.lock");
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  try {
+    const refused = source.run(["import"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.out, /another state import is in progress/);
+    assert.equal(fs.existsSync(path.join(source.stateDir, "journal.jsonl")), true);
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+});

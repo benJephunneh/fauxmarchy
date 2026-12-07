@@ -1,9 +1,9 @@
 # Design: portable state without a multi-gigabyte archive
 
 Status: agreed 2026-11-22. The first slice is implemented — `record_state`,
-baseline, `state check`, journal + materialised view, and blobs by hash. The
-portable archive transport is now implemented; convergence remains an agent
-responsibility after import. The question this answers: a
+baseline, `state check`, journal + materialised view, and blobs by hash. Private
+archive transport and the separate shareable recipe transport are implemented;
+convergence remains an agent responsibility after import. The question this answers: a
 guest's disk is a block-level diff against one base image, so it cannot be paired
 with a different Omarchy and it is 5 GB to copy. Both of those are properties of
 *how* state is stored, not of the state itself.
@@ -160,7 +160,38 @@ The plugin contract:
 The database manager therefore carries its connections list; Fauxmarchy carries
 "the database manager is installed, from this source, on the right of the bar".
 
-## Commands
+## Private archives and shareable recipes
+
+Private state archives and public recipes are different formats and different
+trust boundaries. `state export/import` carries the complete private manifest,
+including journal history and baseline inventory, and is suitable only for a
+trusted owner. A recipe carries only entries explicitly recorded with
+`shareable: true`, plus the blobs those entries reference. It never carries the
+journal, baseline, timestamps, writers, unmarked personal state, home volume, or
+credentials. Credential-shaped values are rejected again while a recipe is
+validated; opt-in is not permission to publish a secret.
+
+Recipe lifecycle commands are:
+
+```
+./open-computer recipe init agent shared.recipe.tar.zst    # create, refusing overwrite
+./open-computer recipe install fresh-agent shared.recipe.tar.zst
+./open-computer recipe update lived-in-agent shared.recipe.tar.zst
+./open-computer recipe export agent [shared.recipe.tar.zst]
+./open-computer recipe verify shared.recipe.tar.zst
+./open-computer recipe diff agent shared.recipe.tar.zst
+```
+
+`install` accepts a fresh or baseline-only agent and is idempotent for the same
+recipe. `update` changes only entries owned by that recipe; unmarked personal
+entries are preserved, and removed recipe entries are removed from the
+recipe-owned view. Both operations validate every artifact digest and write the
+new state through a same-filesystem, locked transaction. A crash leaves the
+previous state or a complete staged state recoverable before another import.
+The archive reconstructs the declarative manifest and artifacts; the agent
+still applies each entry and runs its `verify` command.
+
+The private commands remain:
 
 ```
 ./open-computer state export agent > agent.state.tar.zst   # journal + blobs + baseline

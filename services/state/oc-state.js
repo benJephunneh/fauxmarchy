@@ -15,6 +15,8 @@
  *   oc-state show [--json]
  *   oc-state export > agent.state.tar.zst
  *   oc-state import < agent.state.tar.zst
+ *   oc-state recipe export > agent.recipe.tar.zst
+ *   oc-state recipe install < agent.recipe.tar.zst
  *
  * Lives at /usr/local/bin/oc-state in the guest, and is required directly by the
  * service, so the tool the agent calls and the report the UI shows cannot drift
@@ -36,6 +38,11 @@ const BASELINE = path.join(STATE_DIR, "baseline.json");
 const BLOBS = path.join(STATE_DIR, "blobs");
 const CONFIG_DIR = path.join(os.homedir(), ".config");
 const ARCHIVE_REQUIRED = ["journal.jsonl", "state.yaml", "baseline.json"];
+const RECIPE_FORMAT = "fauxmarchy-shareable-recipe";
+const RECIPE_VERSION = 1;
+const RECIPE_FILE = "recipe.json";
+const IMPORT_LOCK = ".oc-state-import.lock";
+const TRANSACTION_PREFIX = ".oc-state-transaction-";
 
 // ─── small helpers ──────────────────────────────────────────────────────────
 
@@ -101,12 +108,21 @@ function currentState(events = readJournal()) {
   for (const ev of events) {
     if (!ev || !ev.area || !ev.key) continue;
     if (ev.kind === "baseline") continue;
+    if (ev.kind === "remove") {
+      if (state[ev.area]) {
+        delete state[ev.area][ev.key];
+        if (!Object.keys(state[ev.area]).length) delete state[ev.area];
+      }
+      continue;
+    }
     state[ev.area] = state[ev.area] || {};
     state[ev.area][ev.key] = {
       value: ev.value,
       why: ev.why || null,
       verify: ev.verify || null,
       artifact: ev.artifact || null,
+      shareable: ev.shareable === true,
+      recipe_id: ev.recipe_id || null,
       updated_at: ev.ts,
       writer: ev.writer || "agent",
     };
@@ -120,8 +136,8 @@ function yamlScalar(value) {
 }
 
 /** state.yaml is generated for a human to read; the journal stays the truth. */
-function materialise() {
-  const state = currentState();
+function renderStateYaml(events = readJournal()) {
+  const state = currentState(events);
   const out = [
     "# Generated from journal.jsonl — do not edit. `oc-state show` reproduces this.",
     "# Secrets are named, never stored: an entry says that a credential must exist,",
@@ -141,8 +157,12 @@ function materialise() {
       out.push(`    writer: ${yamlScalar(entry.writer)}`);
     }
   }
+  return out.join("\n") + "\n";
+}
+
+function materialise(events = readJournal()) {
   ensureDir(STATE_DIR);
-  fs.writeFileSync(STATE_YAML, out.join("\n") + "\n");
+  fs.writeFileSync(STATE_YAML, renderStateYaml(events));
   return STATE_YAML;
 }
 
@@ -162,6 +182,17 @@ function looksSecret(key, value) {
   if (SECRET_KEY.test(key)) return "the key looks like a credential";
   const text = String(value ?? "");
   for (const re of SECRET_VALUE) if (re.test(text)) return "the value looks like a credential";
+  return null;
+}
+
+function containsSecret(value, key = "value") {
+  if (typeof value === "string") return looksSecret(key, value) || SECRET_VALUE.some((re) => re.test(value));
+  if (Array.isArray(value)) return value.some((item) => containsSecret(item, key));
+  if (value && typeof value === "object") {
+    return Object.entries(value).some(([childKey, childValue]) =>
+      Boolean(looksSecret(childKey, childValue) || containsSecret(childValue, childKey)),
+    );
+  }
   return null;
 }
 
@@ -361,7 +392,7 @@ function report(drift, declared) {
 
 // ─── record ─────────────────────────────────────────────────────────────────
 
-function record({ area, key, value, why, verify, artifact, writer = "agent" }) {
+function record({ area, key, value, why, verify, artifact, writer = "agent", shareable = false, recipe_id = null }) {
   if (!area || !key) throw new Error("record needs an area and a key");
   const secret = looksSecret(key, value);
   if (secret) {
@@ -395,6 +426,8 @@ function record({ area, key, value, why, verify, artifact, writer = "agent" }) {
     why,
     verify: verify || null,
     artifact: stored,
+    shareable: shareable === true,
+    recipe_id: shareable === true ? recipe_id || null : null,
   });
 }
 
@@ -424,8 +457,12 @@ function archiveMembers() {
       if (!/^[0-9a-f]{64}$/.test(blob) || !fs.lstatSync(path.join(BLOBS, blob)).isFile()) {
         throw new Error(`cannot export an invalid blob entry: ${blob}`);
       }
+      if (sha256File(path.join(BLOBS, blob)) !== blob) {
+        throw new Error(`cannot export a blob whose digest does not match its name: ${blob}`);
+      }
     }
   }
+  validateStateFiles(STATE_DIR);
   return members;
 }
 
@@ -470,6 +507,51 @@ function isAllowedArchiveEntry(entry) {
   return ARCHIVE_REQUIRED.includes(entry) || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
 }
 
+function readStrictJournal(file) {
+  const out = [];
+  for (const [index, line] of fs.readFileSync(file, "utf8").split("\n").entries()) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+      throw new Error(`state journal contains invalid JSON on line ${index + 1}`);
+    }
+  }
+  return out;
+}
+
+function validateStateFiles(dir) {
+  const journal = path.join(dir, "journal.jsonl");
+  const stateYaml = path.join(dir, "state.yaml");
+  const baseline = path.join(dir, "baseline.json");
+  const events = readStrictJournal(journal);
+  let baselineValue;
+  try {
+    baselineValue = JSON.parse(fs.readFileSync(baseline, "utf8"));
+  } catch {
+    throw new Error("state baseline.json is not valid JSON");
+  }
+  if (!baselineValue || typeof baselineValue !== "object") throw new Error("state baseline.json must be an object");
+  const expected = renderStateYaml(events);
+  const actual = fs.readFileSync(stateYaml, "utf8");
+  if (actual !== expected) throw new Error("state.yaml does not match journal.jsonl");
+
+  const referenced = new Set();
+  for (const event of events) {
+    if (event.artifact === null || event.artifact === undefined) continue;
+    const match = /^blob:sha256:([0-9a-f]{64})$/.exec(event.artifact);
+    if (!match) throw new Error(`state journal contains an invalid artifact reference: ${event.artifact}`);
+    referenced.add(match[1]);
+  }
+  for (const hash of referenced) {
+    const file = path.join(dir, "blobs", hash);
+    if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) {
+      throw new Error(`state journal references missing blob: ${hash}`);
+    }
+    if (sha256File(file) !== hash) throw new Error(`state blob digest does not match its name: ${hash}`);
+  }
+}
+
 function validateExtractedState(dir) {
   const allowed = new Set(ARCHIVE_REQUIRED);
   const names = fs.readdirSync(dir);
@@ -491,6 +573,7 @@ function validateExtractedState(dir) {
   for (const required of ARCHIVE_REQUIRED) {
     if (!fs.existsSync(path.join(dir, required))) throw new Error(`state archive is missing ${required}`);
   }
+  validateStateFiles(dir);
 }
 
 function importTargetIsFresh() {
@@ -514,47 +597,443 @@ function importTargetIsFresh() {
   }
 }
 
+function stateParent() {
+  const parent = path.dirname(STATE_DIR);
+  ensureDir(parent);
+  return parent;
+}
+
+function importLockPath() {
+  return path.join(stateParent(), IMPORT_LOCK);
+}
+
+function safeTransactionPath(candidate, prefix) {
+  const parent = stateParent();
+  return candidate && path.dirname(candidate) === parent && path.basename(candidate).startsWith(prefix)
+    ? candidate
+    : null;
+}
+
+function recoverTransactions() {
+  const parent = stateParent();
+  for (const name of fs.readdirSync(parent)) {
+    if (!name.startsWith(TRANSACTION_PREFIX)) continue;
+    const markerPath = path.join(parent, name);
+    let marker;
+    try {
+      marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+    } catch {
+      throw new Error(`cannot recover interrupted state import: invalid transaction marker ${name}`);
+    }
+    if (marker.stateDir !== STATE_DIR) continue;
+    const previous = safeTransactionPath(marker.previous, `${path.basename(STATE_DIR)}.before-import-`);
+    const stage = safeTransactionPath(marker.stage, ".oc-state-stage-");
+    if (marker.phase === "prepared") {
+      if (stage && fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+    } else if (marker.phase === "old-moved") {
+      if (!previous || !fs.existsSync(previous)) throw new Error(`cannot recover interrupted state import: missing backup for ${name}`);
+      if (fs.existsSync(STATE_DIR)) fs.rmSync(STATE_DIR, { recursive: true, force: true });
+      fs.renameSync(previous, STATE_DIR);
+      if (stage && fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+    } else if (marker.phase === "new-installed") {
+      if (previous && fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true });
+      if (stage && fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+    } else {
+      throw new Error(`cannot recover interrupted state import: unknown phase in ${name}`);
+    }
+    fs.rmSync(markerPath, { force: true });
+  }
+}
+
+function acquireStateLock() {
+  const lock = importLockPath();
+  try {
+    const fd = fs.openSync(lock, "wx", 0o600);
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
+    return () => {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(lock); } catch {}
+    };
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    let owner = null;
+    try { owner = JSON.parse(fs.readFileSync(lock, "utf8")); } catch {}
+    if (owner?.pid && owner.pid !== process.pid) {
+      try {
+        process.kill(owner.pid, 0);
+        throw new Error("another state import is in progress; existing state was left untouched");
+      } catch (probe) {
+        if (probe.code !== "ESRCH") throw probe;
+        fs.unlinkSync(lock);
+        return acquireStateLock();
+      }
+    }
+    throw new Error("another state import is in progress; existing state was left untouched");
+  }
+}
+
+function withStateLock(fn) {
+  const release = acquireStateLock();
+  try {
+    recoverTransactions();
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+function commitStateDirectory(stage) {
+  const parent = stateParent();
+  const suffix = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  const previous = fs.existsSync(STATE_DIR)
+    ? path.join(parent, `${path.basename(STATE_DIR)}.before-import-${suffix}`)
+    : null;
+  const markerPath = path.join(parent, `${TRANSACTION_PREFIX}${suffix}.json`);
+  const marker = { stateDir: STATE_DIR, stage, previous, phase: "prepared" };
+  fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
+  try {
+    if (previous) {
+      fs.renameSync(STATE_DIR, previous);
+      marker.phase = "old-moved";
+      fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
+    }
+    fs.renameSync(stage, STATE_DIR);
+    marker.phase = "new-installed";
+    fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
+    if (previous && fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true });
+    fs.rmSync(markerPath, { force: true });
+  } catch (error) {
+    // The marker and backup remain if recovery itself cannot finish. Never
+    // remove the only known-good state merely because an import failed.
+    throw error;
+  }
+}
+
 /** Materialise an archive into a fresh or baseline-only guest state directory. */
 function importState(inputFd = 0) {
-  importTargetIsFresh();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-import-"));
-  const archivePath = path.join(tempRoot, "state.tar.zst");
-  const extracted = path.join(tempRoot, "state");
-  fs.mkdirSync(extracted, { mode: 0o700 });
-  try {
-    copyFd(inputFd, archivePath);
-    const entries = archiveEntries(archivePath);
-    if (entries.some((entry) => !isAllowedArchiveEntry(entry))) {
-      throw new Error("state archive contains an unsupported or unsafe path");
+  return withStateLock(() => {
+    importTargetIsFresh();
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-import-"));
+    const archivePath = path.join(tempRoot, "state.tar.zst");
+    const stage = fs.mkdtempSync(path.join(stateParent(), ".oc-state-stage-"));
+    try {
+      copyFd(inputFd, archivePath);
+      const entries = archiveEntries(archivePath);
+      if (entries.some((entry) => !isAllowedArchiveEntry(entry))) {
+        throw new Error("state archive contains an unsupported or unsafe path");
+      }
+      const result = spawnSync("tar", [
+        "--zstd", "--extract", "--file", archivePath, "--directory", stage,
+        "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir",
+      ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (result.status !== 0) {
+        const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+        throw new Error(`could not extract state archive: ${detail}`);
+      }
+      validateExtractedState(stage);
+      commitStateDirectory(stage);
+    } finally {
+      if (fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+      fs.rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+}
+
+// ─── shareable recipes ──────────────────────────────────────────────────────
+
+// A recipe is intentionally a different format from a private state archive.
+// It contains only entries explicitly marked shareable and the blobs those
+// entries reference. Journal history, baseline inventory, timestamps, writers,
+// and all unmarked personal state stay out of the export.
+
+function recipeIdentity() {
+  return process.env.FAUXMARCHY_RECIPE_ID || "default";
+}
+
+function recipeName() {
+  return process.env.FAUXMARCHY_RECIPE_NAME || "shareable-agent-recipe";
+}
+
+function recipeEntry(entry, area, key) {
+  return {
+    area,
+    key,
+    value: entry.value,
+    why: entry.why,
+    verify: entry.verify,
+    artifact: entry.artifact,
+  };
+}
+
+function recipeEntries(events = readJournal()) {
+  const state = currentState(events);
+  const entries = [];
+  for (const area of Object.keys(state).sort()) {
+    for (const key of Object.keys(state[area]).sort()) {
+      const entry = state[area][key];
+      if (entry.shareable !== true) continue;
+      entries.push(recipeEntry(entry, area, key));
+    }
+  }
+  return entries;
+}
+
+function recipeManifest(events = readJournal()) {
+  const entries = recipeEntries(events);
+  const artifacts = [...new Set(entries
+    .map((entry) => entry.artifact)
+    .filter(Boolean)
+    .map((artifact) => {
+      const match = /^blob:sha256:([0-9a-f]{64})$/.exec(artifact);
+      if (!match) throw new Error(`shareable entry contains an invalid artifact reference: ${artifact}`);
+      return match[1];
+    }))].sort();
+  const manifest = {
+    format: RECIPE_FORMAT,
+    version: RECIPE_VERSION,
+    id: recipeIdentity(),
+    name: recipeName(),
+    entries,
+    artifacts,
+  };
+  validateRecipeManifest(manifest);
+  return manifest;
+}
+
+function validateRecipeManifest(manifest, directory = null) {
+  if (!manifest || manifest.format !== RECIPE_FORMAT || manifest.version !== RECIPE_VERSION) {
+    throw new Error(`unsupported recipe format (expected ${RECIPE_FORMAT} v${RECIPE_VERSION})`);
+  }
+  if (typeof manifest.id !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(manifest.id)) {
+    throw new Error("recipe id must contain only letters, numbers, '.', '_', ':' or '-'");
+  }
+  if (typeof manifest.name !== "string" || !manifest.name.trim() || manifest.name.length > 200) {
+    throw new Error("recipe name must be a non-empty string of at most 200 characters");
+  }
+  if (!Array.isArray(manifest.entries) || !Array.isArray(manifest.artifacts)) {
+    throw new Error("recipe must contain entries and artifacts arrays");
+  }
+  const seen = new Set();
+  const artifactSet = new Set();
+  for (const hash of manifest.artifacts) {
+    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || artifactSet.has(hash)) {
+      throw new Error(`recipe contains an invalid or duplicate artifact: ${hash}`);
+    }
+    artifactSet.add(hash);
+  }
+  for (const entry of manifest.entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.area !== "string" || typeof entry.key !== "string") {
+      throw new Error("recipe entries need area and key strings");
+    }
+    if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(entry.area) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(entry.key)) {
+      throw new Error(`recipe entry has an unsafe area or key: ${entry.area}.${entry.key}`);
+    }
+    const identity = `${entry.area}\u0000${entry.key}`;
+    if (seen.has(identity)) throw new Error(`recipe contains duplicate entry: ${entry.area}.${entry.key}`);
+    seen.add(identity);
+    if (typeof entry.why !== "string" || !entry.why.trim()) throw new Error(`recipe entry ${identity} needs a why`);
+    if (entry.verify !== null && typeof entry.verify !== "string") throw new Error(`recipe entry ${identity} has an invalid verify command`);
+    if (entry.artifact !== null && entry.artifact !== undefined) {
+      const match = /^blob:sha256:([0-9a-f]{64})$/.exec(entry.artifact || "");
+      if (!match || !artifactSet.has(match[1])) throw new Error(`recipe entry ${identity} has an invalid artifact`);
+    }
+    const secret = containsSecret(entry.value) || containsSecret(entry.why, "why") || containsSecret(entry.verify, "verify");
+    if (secret) throw new Error(`recipe entry ${identity} contains credential-shaped data; credentials must be re-obtained on the new agent`);
+  }
+  if (directory) {
+    for (const hash of artifactSet) {
+      const file = path.join(directory, "blobs", hash);
+      if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new Error(`recipe is missing artifact ${hash}`);
+      if (sha256File(file) !== hash) throw new Error(`recipe artifact digest does not match its name: ${hash}`);
+    }
+  }
+  return manifest;
+}
+
+function recipeArchiveEntries(archivePath) {
+  const entries = archiveEntries(archivePath);
+  for (const entry of entries) {
+    if (entry !== RECIPE_FILE && entry !== "blobs" && entry !== "blobs/" && !/^blobs\/[0-9a-f]{64}$/.test(entry)) {
+      throw new Error("recipe archive contains an unsupported or unsafe path");
+    }
+  }
+  return entries;
+}
+
+function extractRecipeArchive(archivePath, directory) {
+  recipeArchiveEntries(archivePath);
+  const result = spawnSync("tar", [
+    "--zstd", "--extract", "--file", archivePath, "--directory", directory,
+    "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (result.status !== 0) {
+    const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+    throw new Error(`could not extract recipe archive: ${detail}`);
+  }
+  const manifestPath = path.join(directory, RECIPE_FILE);
+  if (!fs.existsSync(manifestPath) || !fs.lstatSync(manifestPath).isFile()) throw new Error("recipe archive is missing recipe.json");
+  const names = fs.readdirSync(directory);
+  for (const name of names) {
+    const full = path.join(directory, name);
+    if (name === "blobs") {
+      if (!fs.lstatSync(full).isDirectory()) throw new Error("recipe archive contains a non-directory blobs entry");
+      for (const blob of fs.readdirSync(full)) {
+        if (!/^[0-9a-f]{64}$/.test(blob) || !fs.lstatSync(path.join(full, blob)).isFile()) {
+          throw new Error(`recipe archive contains an invalid artifact entry: ${blob}`);
+        }
+      }
+    } else if (name !== RECIPE_FILE || !fs.lstatSync(full).isFile()) {
+      throw new Error(`recipe archive contains an invalid entry: ${name}`);
+    }
+  }
+  let manifest;
+  try { manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { throw new Error("recipe.json is not valid JSON"); }
+  validateRecipeManifest(manifest, directory);
+  return manifest;
+}
+
+function exportRecipe(outputFd = 1) {
+  if (!fs.existsSync(STATE_DIR)) throw new Error(`state directory does not exist: ${STATE_DIR}`);
+  const manifest = recipeManifest();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-recipe-export-"));
+  const recipePath = path.join(tempRoot, RECIPE_FILE);
+  try {
+    fs.writeFileSync(recipePath, JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+    if (manifest.artifacts.length) ensureDir(path.join(tempRoot, "blobs"));
+    for (const hash of manifest.artifacts) {
+      const source = path.join(BLOBS, hash);
+      if (!fs.existsSync(source) || !fs.lstatSync(source).isFile() || sha256File(source) !== hash) {
+        throw new Error(`cannot export shareable recipe: invalid artifact ${hash}`);
+      }
+      fs.copyFileSync(source, path.join(tempRoot, "blobs", hash), fs.constants.COPYFILE_EXCL);
+    }
+    const members = [RECIPE_FILE];
+    if (manifest.artifacts.length) members.push("blobs");
     const result = spawnSync("tar", [
-      "--zstd", "--extract", "--file", archivePath, "--directory", extracted,
-      "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir",
-    ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      "--zstd", "--create", "--file=-", "--sort=name", "--directory", tempRoot, ...members,
+    ], { stdio: ["ignore", outputFd, "pipe"] });
     if (result.status !== 0) {
       const detail = result.error?.message || String(result.stderr || "tar failed").trim();
-      throw new Error(`could not extract state archive: ${detail}`);
-    }
-    validateExtractedState(extracted);
-
-    const previous = fs.existsSync(STATE_DIR)
-      ? `${STATE_DIR}.before-import-${process.pid}`
-      : null;
-    if (previous) fs.renameSync(STATE_DIR, previous);
-    try {
-      fs.renameSync(extracted, STATE_DIR);
-      // Rebuild the generated view from the journal so an archive cannot make
-      // state.yaml disagree with the source of truth it carries.
-      materialise();
-      if (previous) fs.rmSync(previous, { recursive: true, force: true });
-    } catch (error) {
-      if (fs.existsSync(STATE_DIR)) fs.rmSync(STATE_DIR, { recursive: true, force: true });
-      if (previous && fs.existsSync(previous)) fs.renameSync(previous, STATE_DIR);
-      throw error;
+      throw new Error(`could not export recipe: ${detail}`);
     }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+}
+
+function verifyRecipeArchive(inputFd = 0) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-recipe-verify-"));
+  const archivePath = path.join(tempRoot, "recipe.tar.zst");
+  const extracted = path.join(tempRoot, "recipe");
+  fs.mkdirSync(extracted, { mode: 0o700 });
+  try {
+    copyFd(inputFd, archivePath);
+    return extractRecipeArchive(archivePath, extracted);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+function comparableRecipeEntry(entry) {
+  return JSON.stringify(recipeEntry(entry, entry.area, entry.key));
+}
+
+function diffRecipe(manifest) {
+  validateRecipeManifest(manifest);
+  const desired = new Map(manifest.entries.map((entry) => [`${entry.area}\u0000${entry.key}`, entry]));
+  const state = currentState();
+  const added = [];
+  const changed = [];
+  const removed = [];
+  const protectedEntries = [];
+  for (const [identity, entry] of desired) {
+    const [area, key] = identity.split("\u0000");
+    const current = state[area]?.[key];
+    if (!current) { added.push(`${area}.${key}`); continue; }
+    if (current.shareable !== true) { protectedEntries.push(`${area}.${key}`); continue; }
+    if (JSON.stringify(recipeEntry(current, area, key)) !== JSON.stringify(entry)) changed.push(`${area}.${key}`);
+  }
+  for (const area of Object.keys(state)) for (const key of Object.keys(state[area])) {
+    const current = state[area][key];
+    if (current.shareable === true && current.recipe_id === manifest.id && !desired.has(`${area}\u0000${key}`)) removed.push(`${area}.${key}`);
+  }
+  return { clean: !added.length && !changed.length && !removed.length && !protectedEntries.length, added, changed, removed, protected: protectedEntries };
+}
+
+function copyStateDirectory(stage) {
+  if (!fs.existsSync(STATE_DIR)) return;
+  for (const name of fs.readdirSync(STATE_DIR)) {
+    fs.cpSync(path.join(STATE_DIR, name), path.join(stage, name), { recursive: true, force: true, dereference: false });
+  }
+}
+
+function applyRecipeToStage(manifest, extracted, stage, mode) {
+  const journal = path.join(stage, "journal.jsonl");
+  const events = fs.existsSync(journal) ? readStrictJournal(journal) : [];
+  const state = currentState(events);
+  if (mode === "install" && events.some((event) => event.kind !== "baseline")) {
+    const foreign = Object.values(state).flatMap((area) => Object.values(area)).some((entry) =>
+      entry.shareable !== true || entry.recipe_id !== manifest.id,
+    );
+    if (foreign) throw new Error("recipe install requires a fresh or baseline-only state; use recipe update to preserve personal state");
+  }
+  ensureDir(path.join(stage, "blobs"));
+  for (const hash of manifest.artifacts) {
+    const source = path.join(extracted, "blobs", hash);
+    const destination = path.join(stage, "blobs", hash);
+    if (!fs.existsSync(destination) || sha256File(destination) !== hash) fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE);
+  }
+
+  const desired = new Map(manifest.entries.map((entry) => [`${entry.area}\u0000${entry.key}`, entry]));
+  for (const [identity, entry] of desired) {
+    const [area, key] = identity.split("\u0000");
+    const current = state[area]?.[key];
+    if (current && current.shareable !== true) continue; // update never overwrites personal state
+    if (current && current.recipe_id === manifest.id && JSON.stringify(recipeEntry(current, area, key)) === JSON.stringify(entry)) continue;
+    events.push({
+      ts: new Date().toISOString(),
+      writer: "recipe",
+      area,
+      key,
+      value: entry.value,
+      why: entry.why,
+      verify: entry.verify || null,
+      artifact: entry.artifact || null,
+      shareable: true,
+      recipe_id: manifest.id,
+    });
+  }
+  for (const area of Object.keys(state)) for (const key of Object.keys(state[area])) {
+    const current = state[area][key];
+    if (current.shareable === true && current.recipe_id === manifest.id && !desired.has(`${area}\u0000${key}`)) {
+      events.push({ ts: new Date().toISOString(), writer: "recipe", kind: "remove", area, key, shareable: true, recipe_id: manifest.id });
+    }
+  }
+  ensureDir(stage);
+  fs.writeFileSync(journal, events.length ? events.map((event) => JSON.stringify(event)).join("\n") + "\n" : "");
+  fs.writeFileSync(path.join(stage, "state.yaml"), renderStateYaml(events));
+  if (fs.existsSync(path.join(stage, "baseline.json"))) validateStateFiles(stage);
+}
+
+function installRecipe(inputFd = 0, mode = "install") {
+  return withStateLock(() => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-recipe-import-"));
+    const archivePath = path.join(tempRoot, "recipe.tar.zst");
+    const extracted = path.join(tempRoot, "recipe");
+    fs.mkdirSync(extracted, { mode: 0o700 });
+    const stage = fs.mkdtempSync(path.join(stateParent(), ".oc-state-stage-"));
+    try {
+      copyFd(inputFd, archivePath);
+      const manifest = extractRecipeArchive(archivePath, extracted);
+      copyStateDirectory(stage);
+      applyRecipeToStage(manifest, extracted, stage, mode);
+      commitStateDirectory(stage);
+      return manifest;
+    } finally {
+      if (fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 }
 
 // ─── CLI ────────────────────────────────────────────────────────────────────
@@ -562,25 +1041,28 @@ function importState(inputFd = 0) {
 function parseArgs(argv) {
   const [, , cmd, ...rest] = argv;
   const flags = {};
+  const positionals = [];
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (!arg.startsWith("--")) continue;
+    if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const name = arg.slice(2);
     const next = rest[i + 1];
     if (next === undefined || next.startsWith("--")) flags[name] = true;
     else { flags[name] = next; i++; }
   }
-  return { cmd, flags };
+  return { cmd, flags, positionals };
 }
 
 function main() {
-  const { cmd, flags } = parseArgs(process.argv);
+  const { cmd, flags, positionals } = parseArgs(process.argv);
   switch (cmd) {
     case "record": {
       const event = record({
         area: flags.area, key: flags.key, value: flags.value,
         why: flags.why, verify: flags.verify, artifact: flags.artifact,
         writer: flags.writer || "agent",
+        shareable: flags.shareable === true,
+        recipe_id: flags.recipe_id || null,
       });
       console.log(`recorded ${event.area}.${event.key} — ${STATE_YAML}`);
       return 0;
@@ -621,17 +1103,52 @@ function main() {
       console.error(`imported state into ${STATE_DIR}`);
       return 0;
     }
+    case "recipe": {
+      const subcommand = positionals[0];
+      if (subcommand === "export" || subcommand === "init") {
+        exportRecipe();
+        return 0;
+      }
+      if (subcommand === "verify") {
+        const manifest = verifyRecipeArchive();
+        if (flags.json) console.log(JSON.stringify(manifest, null, 2));
+        else console.error(`verified recipe ${manifest.id} (${manifest.entries.length} entries, ${manifest.artifacts.length} artifacts)`);
+        return 0;
+      }
+      if (subcommand === "install" || subcommand === "update") {
+        const manifest = installRecipe(0, subcommand);
+        console.error(`${subcommand === "install" ? "installed" : "updated"} recipe ${manifest.id} into ${STATE_DIR}`);
+        return 0;
+      }
+      if (subcommand === "diff") {
+        const manifest = verifyRecipeArchive();
+        const diff = diffRecipe(manifest);
+        if (flags.json) console.log(JSON.stringify(diff, null, 2));
+        else if (diff.clean) console.log("recipe is installed and current");
+        else {
+          if (diff.added.length) console.log(`add: ${diff.added.join(", ")}`);
+          if (diff.changed.length) console.log(`change: ${diff.changed.join(", ")}`);
+          if (diff.removed.length) console.log(`remove: ${diff.removed.join(", ")}`);
+          if (diff.protected.length) console.log(`preserve personal state: ${diff.protected.join(", ")}`);
+        }
+        return 0;
+      }
+      console.error("usage: oc-state recipe init|install|update|export|verify|diff");
+      return 2;
+    }
     default:
-      console.error("usage: oc-state record|check|baseline|show|export|import [--flags]");
+      console.error("usage: oc-state record|check|baseline|show|export|import|recipe [--flags]");
       return 2;
   }
 }
 
 module.exports = {
   STATE_DIR, JOURNAL, STATE_YAML, BASELINE, BLOBS,
-  append, readJournal, currentState, materialise,
+  append, readJournal, currentState, renderStateYaml, materialise,
   buildInventory, imageId, ensureBaseline, readBaseline, computeDrift, report,
-  record, looksSecret, archiveMembers, exportState, archiveEntries, importState,
+  record, looksSecret, containsSecret, archiveMembers, exportState, archiveEntries, importState,
+  recipeManifest, recipeEntries, validateRecipeManifest, exportRecipe, verifyRecipeArchive,
+  diffRecipe, installRecipe,
 };
 
 if (require.main === module) {
