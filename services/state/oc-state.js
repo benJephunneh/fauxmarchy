@@ -114,7 +114,7 @@ function parseFlatpakInventory(text, scope) {
   });
 }
 
-function parseNpmInventory(text, scope = "home") {
+function parseNpmInventory(text, scope = "home", prefix = null) {
   const parsed = jsonOutput(text);
   if (!parsed || !parsed.dependencies || typeof parsed.dependencies !== "object") return [];
   return Object.entries(parsed.dependencies).flatMap(([name, value]) => {
@@ -126,7 +126,8 @@ function parseNpmInventory(text, scope = "home") {
       version,
       scope,
       source: "npm-registry",
-      verification: `npm list --global --depth=0 ${name}`,
+      ...(prefix ? { prefix } : {}),
+      verification: npmVerification(name, prefix),
       reconstructable: true,
     }];
   });
@@ -199,10 +200,9 @@ function discoverSoftware(opts = {}) {
     ];
   const npmScope = opts.npmScope || (opts.npm !== undefined ? "home" : npmGlobalScope());
   const npmPrefix = opts.npmPrefix !== undefined ? opts.npmPrefix : (opts.npm !== undefined ? null : npmGlobalPrefix());
-  const npm = (opts.npm !== undefined
-    ? parseNpmInventory(opts.npm, npmScope)
-    : parseNpmInventory(run("npm", ["list", "--global", "--depth=0", "--json"]), npmScope))
-    .map((item) => npmPrefix ? { ...item, prefix: npmPrefix } : item);
+  const npm = opts.npm !== undefined
+    ? parseNpmInventory(opts.npm, npmScope, npmPrefix)
+    : parseNpmInventory(run("npm", ["list", "--global", "--depth=0", "--json"]), npmScope, npmPrefix);
   const local = opts.homeExecutables !== undefined ? opts.homeExecutables : discoverHomeExecutables();
   const byIdentity = new Map();
   for (const item of [...pacman, ...flatpak, ...npm, ...local]) {
@@ -212,13 +212,38 @@ function discoverSoftware(opts = {}) {
   return [...byIdentity.values()].sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
 }
 
-function softwareIdentity(item) {
-  return `${item.manager}:${item.name}:${item.scope || "unknown"}`;
+function softwareScope(manager, scope) {
+  if (scope) return scope;
+  if (manager === "pacman") return "system";
+  if (manager === "flatpak") return "user";
+  if (manager === "npm" || manager === "home") return "home";
+  return "unknown";
 }
 
-function softwareKey(manager, name) {
+function softwareIdentity(item) {
+  return `${item.manager}:${item.name}:${softwareScope(item.manager, item.scope)}`;
+}
+
+function softwareKey(manager, name, scope = null) {
+  const safeName = name.replaceAll(/[^A-Za-z0-9@+_.:-]/g, "-");
+  const effectiveScope = softwareScope(manager, scope);
+  return `${manager}:${safeName}:${effectiveScope}:${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+}
+
+function legacySoftwareKey(manager, name) {
   const safeName = name.replaceAll(/[^A-Za-z0-9@+_.:-]/g, "-");
   return `${manager}:${safeName}:${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+}
+
+function softwareStateEntry(state, manager, name, scope = null) {
+  const scopedKey = softwareKey(manager, name, scope);
+  if (state.software?.[scopedKey]) return { key: scopedKey, entry: state.software[scopedKey] };
+  const legacyKey = legacySoftwareKey(manager, name);
+  const legacy = state.software?.[legacyKey];
+  if (legacy && softwareScope(manager, legacy.value?.scope) === softwareScope(manager, scope)) {
+    return { key: legacyKey, entry: legacy };
+  }
+  return null;
 }
 
 // ─── the journal ────────────────────────────────────────────────────────────
@@ -1140,15 +1165,36 @@ function recipeDiscovery(manifestId = recipeIdentity(), providedInventory = null
 }
 
 function recipeDependencyKey(dependency) {
-  return `${dependency.manager}:${dependency.name}`;
+  return softwareIdentity(dependency);
 }
 
 function findInstalledSoftware(inventory, dependency) {
-  const scope = dependency.scope || (dependency.manager === "pacman" ? "system" : dependency.manager === "flatpak" ? "user" : "home");
+  const scope = softwareScope(dependency.manager, dependency.scope);
   const exact = inventory.find((item) => item.manager === dependency.manager && item.name === dependency.name && item.scope === scope);
   if (exact) return exact;
   const matches = inventory.filter((item) => item.manager === dependency.manager && item.name === dependency.name);
   return matches.length === 1 ? matches[0] : null;
+}
+
+function latestSoftwareEvents(events) {
+  const latest = new Map();
+  const keyIdentities = new Map();
+  for (const event of events) {
+    if (event?.area !== "software") continue;
+    const identity = event.value?.manager && event.value?.name
+      ? softwareIdentity(event.value)
+      : keyIdentities.get(event.key) || event.key;
+    if (event.value?.manager && event.value?.name) keyIdentities.set(event.key, identity);
+    if (identity) latest.set(identity, event);
+  }
+  return latest;
+}
+
+function softwareVerificationFor(candidate, actual) {
+  const recorded = candidate.verify || candidate.verification || null;
+  const generated = softwareVerification(candidate);
+  const custom = recorded && recorded !== generated ? recorded : null;
+  return custom || softwareVerification(actual) || recorded;
 }
 
 function reconcileRecipeDependencies(identity, installed, events = readJournal()) {
@@ -1169,14 +1215,14 @@ function reconcileRecipeDependencies(identity, installed, events = readJournal()
   for (const dependency of previous) {
     if (!candidates.has(recipeDependencyKey(dependency))) candidates.set(recipeDependencyKey(dependency), dependency);
   }
-  const removed = new Set(events
-    .filter((event) => event?.kind === "remove" && event.area === "software")
-    .map((event) => event.key));
+  const removed = new Set([...latestSoftwareEvents(events).entries()
+    .filter(([, event]) => event.kind === "remove")
+    .map(([softwareIdentityKey]) => softwareIdentityKey)]);
   const inventory = discoverSoftware();
   const dependencies = [];
   const unresolved = [];
   for (const candidate of candidates.values()) {
-    if (removed.has(softwareKey(candidate.manager, candidate.name))) continue;
+    if (removed.has(softwareIdentity(candidate))) continue;
     const actual = findInstalledSoftware(inventory, candidate);
     if (!actual) {
       unresolved.push({
@@ -1198,7 +1244,6 @@ function reconcileRecipeDependencies(identity, installed, events = readJournal()
       });
       continue;
     }
-    const previousVerification = candidate.verify || candidate.verification;
     const item = actual.manager === "pacman" ? inventorySoftware(actual.manager, actual.name, actual.scope) || actual : actual;
     dependencies.push({
       manager: item.manager,
@@ -1207,7 +1252,7 @@ function reconcileRecipeDependencies(identity, installed, events = readJournal()
       ...(item.scope ? { scope: item.scope } : {}),
       ...(item.source ? { source: item.source } : {}),
       ...(item.prefix ? { prefix: item.prefix } : (candidate.prefix ? { prefix: candidate.prefix } : {})),
-      ...(item.verification || previousVerification ? { verify: item.verification || previousVerification } : {}),
+      ...(softwareVerificationFor(candidate, item) ? { verify: softwareVerificationFor(candidate, item) } : {}),
     });
   }
   return { dependencies, unresolved };
@@ -1532,7 +1577,7 @@ function exportOperationalRecipe(outputFd = 1) {
   const selectedEntries = selectedRecipeEntries(readJournal(), identity)
     .filter((entry) => entry.area !== "recipe_files");
   const reconciled = reconcileRecipeDependencies(identity, installed);
-  const dependencies = reconciled.dependencies.sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
+  const dependencies = reconciled.dependencies.sort((a, b) => `${a.manager}:${a.name}:${softwareScope(a.manager, a.scope)}`.localeCompare(`${b.manager}:${b.name}:${softwareScope(b.manager, b.scope)}`));
   const unresolved = [...reconciled.unresolved];
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-operational-recipe-export-"));
@@ -1598,8 +1643,16 @@ function exportOperationalRecipe(outputFd = 1) {
       verificationNames.add(`${entry.area}.${entry.key}`);
       verificationPlan.push({ name: `${entry.area}.${entry.key}`, command: entry.verify });
     }
+    const dependencyVerificationCounts = new Map();
     for (const dependency of dependencies) {
-      const name = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      const base = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      dependencyVerificationCounts.set(base, (dependencyVerificationCounts.get(base) || 0) + 1);
+    }
+    for (const dependency of dependencies) {
+      const base = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      const name = dependencyVerificationCounts.get(base) > 1
+        ? `${base}.${softwareScope(dependency.manager, dependency.scope)}`
+        : base;
       if (dependency.verify && !verificationNames.has(name)) {
         verificationNames.add(name);
         verificationPlan.push({ name, command: dependency.verify });
@@ -1688,7 +1741,10 @@ function packageInfo(name) {
 }
 
 function inventorySoftware(manager, name, scope = null) {
-  const item = discoverSoftware().find((candidate) => candidate.manager === manager && candidate.name === name && (!scope || candidate.scope === scope)) || null;
+  const matches = discoverSoftware().filter((candidate) => candidate.manager === manager && candidate.name === name);
+  const item = scope
+    ? matches.find((candidate) => candidate.scope === scope) || null
+    : matches.length === 1 ? matches[0] : null;
   if (item && manager === "pacman") {
     const info = packageInfo(name);
     return { ...item, version: info.version || item.version, source: info.source || item.source };
@@ -1696,13 +1752,16 @@ function inventorySoftware(manager, name, scope = null) {
   return item;
 }
 
+function npmVerification(name, prefix = null) {
+  return `npm${prefix ? ` --prefix ${portableHomeTarget(prefix)}` : ""} list --global --depth=0 ${name}`;
+}
+
 function softwareVerification(item) {
-  if (item.verification) return item.verification;
   if (item.manager === "pacman") return `pacman -Q ${item.name}`;
-  if (item.manager === "flatpak") return `flatpak ${item.scope === "system" ? "--system" : "--user"} info ${item.name}`;
-  if (item.manager === "npm") return `npm${item.prefix ? ` --prefix ${portableHomeTarget(item.prefix)}` : ""} list --global --depth=0 ${item.name}`;
+  if (item.manager === "flatpak") return `flatpak ${softwareScope(item.manager, item.scope) === "system" ? "--system" : "--user"} info ${item.name}`;
+  if (item.manager === "npm") return npmVerification(item.name, item.prefix || null);
   if (item.manager === "home") return `test -x ${item.name}`;
-  return null;
+  return item.verification || null;
 }
 
 function softwareValue(item, extra = {}) {
@@ -1729,9 +1788,11 @@ function recordSoftwareInstall(flags) {
   });
   if (flags.version && item.version !== flags.version) throw new Error(`installed ${flags.manager}:${flags.name} is ${item.version || "unknown"}, not ${flags.version}`);
   const verify = flags.verify || item.verification;
+  const state = currentState();
+  const existing = softwareStateEntry(state, item.manager, item.name, item.scope);
   return record({
     area: "software",
-    key: softwareKey(item.manager, item.name),
+    key: existing?.key || softwareKey(item.manager, item.name, item.scope),
     value: item,
     why: flags.why,
     verify,
@@ -1744,17 +1805,23 @@ function recordSoftwareInstall(flags) {
 function recordSoftwareRemoval(flags) {
   if (!flags.manager || !flags.name) throw new Error("software record-remove needs --manager and --name");
   if (inventorySoftware(flags.manager, flags.name, flags.scope || null)) throw new Error(`software is still installed: ${flags.manager}:${flags.name}`);
-  const previous = currentState().software?.[softwareKey(flags.manager, flags.name)]?.value || {
+  const state = currentState();
+  const matching = Object.entries(state.software || {})
+    .filter(([, entry]) => entry.value?.manager === flags.manager && entry.value?.name === flags.name);
+  if (!flags.scope && matching.length > 1) throw new Error(`software removal is ambiguous; specify --scope for ${flags.manager}:${flags.name}`);
+  const scope = flags.scope || matching[0]?.[1]?.value?.scope || softwareScope(flags.manager, null);
+  const existing = softwareStateEntry(state, flags.manager, flags.name, scope) || (matching[0] ? { key: matching[0][0], entry: matching[0][1] } : null);
+  const previous = existing?.entry?.value || {
     manager: flags.manager,
     name: flags.name,
     version: flags.version || null,
-    scope: flags.scope || "unknown",
+    scope,
     source: flags.source || flags.manager,
   };
   return record({
     area: "software",
-    key: softwareKey(flags.manager, flags.name),
-    value: { ...previous, removed: true },
+    key: existing?.key || softwareKey(flags.manager, flags.name, scope),
+    value: { ...previous, scope, removed: true },
     why: flags.why,
     verify: flags.verify || `! command -v ${flags.name}`,
     writer: flags.writer || "agent",
@@ -1993,7 +2060,9 @@ function functionalVerifyRecipe(inputFd = 0) {
         const check = spawnSync("flatpak", [scope === "system" ? "--system" : "--user", "info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
         actual = check.status === 0 ? String(check.stdout || "").trim() : null;
       }
-      const recorded = (installed.dependencies || []).find((item) => item.name === dependency.name);
+      const recorded = (installed.dependencies || []).find((item) => item.manager === dependency.manager
+        && item.name === dependency.name
+        && softwareScope(item.manager, item.scope) === softwareScope(dependency.manager, dependency.scope));
       if (actual !== dependency.version || !recorded || recorded.resolved_version !== dependency.version) throw new Error(`installed dependency ${dependency.name} is not at the resolved recipe version`);
     }
     const verification = verifyInstalledRecipe(manifest);

@@ -369,7 +369,7 @@ exit 0
 
   assert.equal(source.run(["baseline"], { env }).code, 0);
   fs.writeFileSync(sourcePackages, "base 1.0-1\ndemo 1.2-1\nextra 2.0-1\n");
-  let result = source.run(["recipe", "select-software", "--manager", "pacman", "--name", "demo", "--why", "the retained tool is required", "--verify", "pacman -Q demo"], { env });
+  let result = source.run(["recipe", "select-software", "--manager", "pacman", "--name", "demo", "--why", "the retained tool is required", "--verify", "test -f \"$HOME/custom-demo-check\""], { env });
   assert.equal(result.code, 0, result.out);
   const first = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
 
@@ -381,6 +381,7 @@ exit 0
   for (const file of ["pacman", "sudo", "npm"]) fs.chmodSync(path.join(targetTools, file), 0o755);
   const targetEnv = { PATH: `${targetTools}:/usr/bin:/bin`, FAKE_PACMAN_STATE: targetPackages };
   assert.equal(target.run(["baseline"], { env: targetEnv }).code, 0);
+  fs.writeFileSync(path.join(target.dir, "custom-demo-check"), "present\n");
   result = target.run(["recipe", "install"], { env: targetEnv, input: first });
   assert.equal(result.code, 0, result.out);
 
@@ -392,7 +393,7 @@ exit 0
   execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", exported], { input: second });
   let manifest = JSON.parse(fs.readFileSync(path.join(exported, "recipe.json"), "utf8"));
   assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.name, dependency.version]), [["demo", "1.3-1"], ["extra", "2.0-1"]]);
-  assert.ok(manifest.verify.some((check) => check.name === "software.pacman.demo" && check.command === "pacman -Q demo"));
+  assert.ok(manifest.verify.some((check) => check.name === "software.pacman.demo" && check.command === "test -f \"$HOME/custom-demo-check\""));
 
   fs.writeFileSync(targetPackages, "base 1.0-1\nextra 2.0-1\n");
   result = target.run(["software", "record-remove", "--manager", "pacman", "--name", "demo", "--why", "the experimental tool was deliberately removed"], { env: targetEnv });
@@ -403,6 +404,16 @@ exit 0
   manifest = JSON.parse(fs.readFileSync(path.join(exported, "recipe.json"), "utf8"));
   assert.deepEqual(manifest.dependencies.map((dependency) => dependency.name), ["extra"]);
   assert.doesNotMatch(JSON.stringify(manifest), /demo|pacman -Q demo/);
+
+  fs.writeFileSync(targetPackages, "base 1.0-1\ndemo 1.4-1\nextra 2.0-1\n");
+  result = target.run(["recipe", "select-software", "--manager", "pacman", "--name", "demo", "--why", "the removed tool was deliberately restored", "--verify", "test -f \"$HOME/custom-demo-check\""], { env: targetEnv });
+  assert.equal(result.code, 0, result.out);
+  second = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...target.env, ...targetEnv }, maxBuffer: 4 * 1024 * 1024 });
+  exported = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-reconciled-reinstalled-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", exported], { input: second });
+  manifest = JSON.parse(fs.readFileSync(path.join(exported, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.name, dependency.version]), [["demo", "1.4-1"], ["extra", "2.0-1"]]);
+  assert.ok(manifest.verify.some((check) => check.name === "software.pacman.demo" && check.command === "test -f \"$HOME/custom-demo-check\""));
 });
 
 test("recipe: user-scoped npm and Flatpak dependencies do not escalate", () => {
@@ -446,6 +457,108 @@ exit 1
   assert.equal(result.code, 0, result.out);
   assert.match(fs.readFileSync(npmLog, "utf8"), /install --global/);
   assert.equal(fs.existsSync(sudoMarker), false);
+});
+
+test("recipe: a non-default home npm prefix survives export, install, update, and functional verification", () => {
+  const source = sandbox();
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-npm-prefix-"));
+  const marker = path.join(tools, "npm-installed");
+  const log = path.join(tools, "npm.log");
+  fs.writeFileSync(path.join(tools, "pacman"), "#!/bin/sh\nexit 0\n");
+  fs.writeFileSync(path.join(tools, "flatpak"), "#!/bin/sh\nexit 0\n");
+  fs.writeFileSync(path.join(tools, "npm"), `#!/bin/sh
+if [ "$1" = "root" ]; then printf '%s/.npm-global/lib/node_modules' "$HOME"; exit 0; fi
+original="$*"
+if [ "$1" = "--prefix" ]; then shift 2; fi
+case "$1" in
+  list) if [ -f "$NPM_MARKER" ]; then printf '{"dependencies":{"prefix-demo":{"version":"2.3.4"}}}'; else printf '{}'; fi ;;
+  install) printf '%s\\n' "$original" >> "$NPM_LOG"; touch "$NPM_MARKER" ;;
+esac
+`);
+  for (const file of ["pacman", "flatpak", "npm"]) fs.chmodSync(path.join(tools, file), 0o755);
+  const env = { PATH: `${tools}:/usr/bin:/bin`, NPM_MARKER: marker, NPM_LOG: log };
+
+  assert.equal(source.run(["baseline"], { env }).code, 0);
+  fs.writeFileSync(marker, "installed\n");
+  let result = source.run(["recipe", "select-software", "--manager", "npm", "--name", "prefix-demo", "--why", "the user-local package is required by the shared workflow"], { env });
+  assert.equal(result.code, 0, result.out);
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-npm-prefix-export-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.equal(manifest.dependencies[0].prefix, "~/.npm-global");
+  assert.match(manifest.dependencies[0].verify, /--prefix \"\$HOME\/.npm-global\"/);
+
+  const target = sandbox();
+  fs.rmSync(marker);
+  assert.equal(target.run(["baseline"], { env }).code, 0);
+  result = target.run(["recipe", "install"], { env, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.match(fs.readFileSync(log, "utf8"), /--prefix .*\.npm-global install --global/);
+  result = target.run(["recipe", "functional-verify", "--json"], { env, input: archive });
+  assert.equal(result.code, 0, result.out);
+  const installs = fs.readFileSync(log, "utf8").trim().split("\n").length;
+  result = target.run(["recipe", "update"], { env, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, installs, "an update must not reinstall an already resolved package");
+});
+
+test("recipe: package journal identities include installation scope", () => {
+  const source = sandbox();
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-flatpak-"));
+  const userMarker = path.join(tools, "user-installed");
+  const systemMarker = path.join(tools, "system-installed");
+  fs.writeFileSync(path.join(tools, "pacman"), "#!/bin/sh\nexit 0\n");
+  fs.writeFileSync(path.join(tools, "npm"), "#!/bin/sh\nprintf '{}'\n");
+  fs.writeFileSync(path.join(tools, "flatpak"), `#!/bin/sh
+if [ "$1" = "--user" ] && [ "$2" = "list" ]; then
+  if [ -f "$USER_MARKER" ]; then printf 'org.example.App\\t1.0\\tflathub\\n'; fi
+  exit 0
+fi
+if [ "$1" = "--system" ] && [ "$2" = "list" ]; then
+  if [ -f "$SYSTEM_MARKER" ]; then printf 'org.example.App\\t2.0\\tflathub\\n'; fi
+  exit 0
+fi
+exit 0
+`);
+  for (const file of ["pacman", "npm", "flatpak"]) fs.chmodSync(path.join(tools, file), 0o755);
+  const env = {
+    PATH: `${tools}:/usr/bin:/bin`, USER_MARKER: userMarker, SYSTEM_MARKER: systemMarker,
+  };
+  assert.equal(source.run(["baseline"], { env }).code, 0);
+  fs.writeFileSync(userMarker, "installed\n");
+  fs.writeFileSync(systemMarker, "installed\n");
+  for (const scope of ["user", "system"]) {
+    const result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", scope, "--why", `${scope} installation is required by the shared workflow`], { env });
+    assert.equal(result.code, 0, result.out);
+  }
+  let state = JSON.parse(source.run(["show", "--json"], { env }).out);
+  const selected = Object.entries(state.software || {}).filter(([, entry]) => entry.value.name === "org.example.App");
+  assert.equal(selected.length, 2);
+  assert.notEqual(selected[0][0], selected[1][0]);
+  let archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  let extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-export-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  let manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.scope, dependency.version]), [["system", "2.0"], ["user", "1.0"]]);
+
+  fs.rmSync(userMarker);
+  let result = source.run(["software", "record-remove", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the user installation was deliberately removed"], { env });
+  assert.equal(result.code, 0, result.out);
+  archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-removed-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => dependency.scope), ["system"]);
+
+  fs.writeFileSync(userMarker, "installed\n");
+  result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the user installation was deliberately restored"], { env });
+  assert.equal(result.code, 0, result.out);
+  archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-restored-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.scope, dependency.version]), [["system", "2.0"], ["user", "1.0"]]);
 });
 
 test("recipe: selected unsupported home software is disclosed as unresolved", () => {
