@@ -1170,10 +1170,7 @@ function recipeDependencyKey(dependency) {
 
 function findInstalledSoftware(inventory, dependency) {
   const scope = softwareScope(dependency.manager, dependency.scope);
-  const exact = inventory.find((item) => item.manager === dependency.manager && item.name === dependency.name && item.scope === scope);
-  if (exact) return exact;
-  const matches = inventory.filter((item) => item.manager === dependency.manager && item.name === dependency.name);
-  return matches.length === 1 ? matches[0] : null;
+  return inventory.find((item) => item.manager === dependency.manager && item.name === dependency.name && item.scope === scope) || null;
 }
 
 function latestSoftwareEvents(events) {
@@ -1638,6 +1635,24 @@ function exportOperationalRecipe(outputFd = 1) {
     const previousChecks = new Map((installed?.verification_plan || [])
       .filter((check) => check && typeof check.name === "string" && typeof check.command === "string")
       .map((check) => [check.name, check]));
+    const generatedPreviousNames = new Set();
+    const previousDependencyVerificationCounts = new Map();
+    for (const dependency of installed?.dependencies || []) {
+      const base = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      previousDependencyVerificationCounts.set(base, (previousDependencyVerificationCounts.get(base) || 0) + 1);
+    }
+    for (const dependency of installed?.dependencies || []) {
+      const base = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      generatedPreviousNames.add(previousDependencyVerificationCounts.get(base) > 1
+        ? `${base}.${softwareScope(dependency.manager, dependency.scope)}`
+        : base);
+    }
+    for (const file of installed?.files || []) {
+      if (file?.kind && file?.source) generatedPreviousNames.add(`file.${file.kind}.${file.source.replace(/[^A-Za-z0-9_.:-]/g, "-")}`.slice(0, 120));
+    }
+    for (const event of readJournal()) {
+      if (event?.kind === "remove" && event.area && event.key) generatedPreviousNames.add(`${event.area}.${event.key}`);
+    }
     for (const entry of selectedEntries) {
       if (!entry.verify || verificationNames.has(`${entry.area}.${entry.key}`)) continue;
       verificationNames.add(`${entry.area}.${entry.key}`);
@@ -1668,6 +1683,15 @@ function exportOperationalRecipe(outputFd = 1) {
       const selectedPreserved = selected && !selected.includes("sha256sum") ? selected : null;
       const preserved = previous && !previous.includes("sha256sum") ? previous : null;
       verificationPlan.push({ name, command: selectedPreserved || preserved || generated });
+    }
+    for (const check of previousChecks.values()) {
+      if (verificationNames.has(check.name) || generatedPreviousNames.has(check.name)) continue;
+      verificationNames.add(check.name);
+      verificationPlan.push({
+        name: check.name,
+        command: check.command,
+        ...(check.timeout_ms === undefined ? {} : { timeout_ms: check.timeout_ms }),
+      });
     }
 
     const manifest = {
@@ -1804,12 +1828,12 @@ function recordSoftwareInstall(flags) {
 
 function recordSoftwareRemoval(flags) {
   if (!flags.manager || !flags.name) throw new Error("software record-remove needs --manager and --name");
-  if (inventorySoftware(flags.manager, flags.name, flags.scope || null)) throw new Error(`software is still installed: ${flags.manager}:${flags.name}`);
   const state = currentState();
   const matching = Object.entries(state.software || {})
     .filter(([, entry]) => entry.value?.manager === flags.manager && entry.value?.name === flags.name);
   if (!flags.scope && matching.length > 1) throw new Error(`software removal is ambiguous; specify --scope for ${flags.manager}:${flags.name}`);
   const scope = flags.scope || matching[0]?.[1]?.value?.scope || softwareScope(flags.manager, null);
+  if (inventorySoftware(flags.manager, flags.name, scope)) throw new Error(`software is still installed: ${flags.manager}:${flags.name}`);
   const existing = softwareStateEntry(state, flags.manager, flags.name, scope) || (matching[0] ? { key: matching[0][0], entry: matching[0][1] } : null);
   const previous = existing?.entry?.value || {
     manager: flags.manager,

@@ -34,7 +34,7 @@ function sandbox() {
   return { dir, env, run, stateDir: env.FAUXMARCHY_STATE_DIR };
 }
 
-function operationalArchive(content = "portable configuration\n", verifyCommand = "test \"$(cat ~/.config/portable/config.txt)\" = \"portable configuration\"") {
+function operationalArchive(content = "portable configuration\n", verifyCommand = "test \"$(cat ~/.config/portable/config.txt)\" = \"portable configuration\"", extraChecks = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recipe-dir-"));
   fs.mkdirSync(path.join(dir, "configuration", "portable"), { recursive: true });
   const payload = path.join(dir, "configuration", "portable", "config.txt");
@@ -52,7 +52,7 @@ function operationalArchive(content = "portable configuration\n", verifyCommand 
       configuration: [{ source: "configuration/portable/config.txt", target: "~/.config/portable/config.txt", sha256: hash, mode: 0o644 }],
       skills: [], integrations: [], artifacts: [],
     },
-    verify: [{ name: "config", command: verifyCommand }],
+    verify: [{ name: "config", command: verifyCommand }, ...extraChecks],
   }, null, 2));
   return execFileSync("tar", ["--zstd", "--create", "--file=-", "--sort=name", "--directory", dir, "recipe.json", "configuration/portable/config.txt"], {
     env: { ...process.env, PATH: "/usr/bin:/bin" },
@@ -459,6 +459,61 @@ exit 1
   assert.equal(fs.existsSync(sudoMarker), false);
 });
 
+test("recipe: an absent user-scoped package never falls back to its system counterpart", () => {
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-flatpak-scope-fallback-"));
+  const userMarker = path.join(tools, "user-installed");
+  const systemMarker = path.join(tools, "system-installed");
+  fs.writeFileSync(path.join(tools, "pacman"), "#!/bin/sh\nexit 0\n");
+  fs.writeFileSync(path.join(tools, "npm"), "#!/bin/sh\nprintf '{}'\n");
+  fs.writeFileSync(path.join(tools, "flatpak"), `#!/bin/sh
+if [ "$1" = "--user" ] && [ "$2" = "list" ]; then
+  if [ -f "$USER_MARKER" ]; then printf 'org.example.App\\t1.0\\tflathub\\n'; fi
+  exit 0
+fi
+if [ "$1" = "--system" ] && [ "$2" = "list" ]; then
+  if [ -f "$SYSTEM_MARKER" ]; then printf 'org.example.App\\t2.0\\tflathub\\n'; fi
+  exit 0
+fi
+if [ "$2" = "info" ] && [ "$3" = "--show-version" ]; then
+  if [ "$1" = "--user" ] && [ -f "$USER_MARKER" ]; then printf '1.0'; exit 0; fi
+  if [ "$1" = "--system" ] && [ -f "$SYSTEM_MARKER" ]; then printf '2.0'; exit 0; fi
+fi
+exit 1
+`);
+  for (const file of ["pacman", "npm", "flatpak"]) fs.chmodSync(path.join(tools, file), 0o755);
+  const env = { PATH: `${tools}:/usr/bin:/bin`, USER_MARKER: userMarker, SYSTEM_MARKER: systemMarker };
+
+  const source = sandbox();
+  assert.equal(source.run(["baseline"], { env }).code, 0);
+  fs.writeFileSync(userMarker, "installed\n");
+  fs.writeFileSync(systemMarker, "installed\n");
+  let result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the user installation is selected"], { env });
+  assert.equal(result.code, 0, result.out);
+  fs.rmSync(userMarker);
+  result = source.run(["software", "record-remove", "--manager", "flatpak", "--name", "org.example.App", "--why", "the user installation was removed"], { env });
+  assert.equal(result.code, 0, result.out);
+
+  const target = sandbox();
+  fs.writeFileSync(userMarker, "installed\n");
+  const manifest = {
+    format: "fauxmarchy-shareable-recipe", version: 2, id: "scope-fallback.recipe", name: "Scope fallback", entries: [], artifacts: [],
+    dependencies: [{ manager: "flatpak", name: "org.example.App", version: "1.0", scope: "user", source: "flathub" }],
+    files: { configuration: [], skills: [], integrations: [], artifacts: [] }, verify: [],
+  };
+  assert.equal(target.run(["baseline"], { env }).code, 0);
+  result = target.run(["recipe", "install"], { env, input: operationalManifestArchive(manifest) });
+  assert.equal(result.code, 0, result.out);
+  fs.rmSync(userMarker);
+  const exported = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], {
+    env: { ...target.env, ...env }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-flatpak-scope-fallback-export-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: exported });
+  const exportedManifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.equal(exportedManifest.dependencies.some((dependency) => dependency.name === "org.example.App"), false);
+  assert.ok(exportedManifest.unresolved.some((item) => item.identity === "flatpak:org.example.App:user"));
+});
+
 test("recipe: a non-default home npm prefix survives export, install, update, and functional verification", () => {
   const source = sandbox();
   const tools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-npm-prefix-"));
@@ -780,6 +835,33 @@ test("recipe: operational export reconstructs a directory recipe from installed 
   const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
   assert.equal(manifest.version, 2);
   assert.equal(manifest.files.configuration[0].source, "configuration/portable/config.txt");
+});
+
+test("recipe: operational re-export preserves and executes standalone custom verification", () => {
+  const target = sandbox();
+  const customCheck = 'test -f "$HOME/standalone-check" && touch "$HOME/standalone-check-ran"';
+  const archive = operationalArchive("portable configuration\n", undefined, [
+    { name: "custom.standalone", command: customCheck, timeout_ms: 30000 },
+  ]);
+  assert.equal(target.run(["baseline"], { env: { PATH: "/usr/bin:/bin" } }).code, 0);
+  fs.writeFileSync(path.join(target.dir, "standalone-check"), "present\n");
+  let result = target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
+  assert.equal(result.code, 0, result.out);
+  fs.rmSync(path.join(target.dir, "standalone-check-ran"));
+
+  const reexported = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], {
+    env: { ...target.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-standalone-reexport-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: reexported });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.verify.find((check) => check.name === "custom.standalone"), {
+    name: "custom.standalone", command: customCheck, timeout_ms: 30000,
+  });
+
+  result = target.run(["recipe", "functional-verify", "--json"], { env: { PATH: "/usr/bin:/bin" }, input: reexported });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.existsSync(path.join(target.dir, "standalone-check-ran")), true);
 });
 
 test("recipe: failed functional verification rolls back files and metadata", () => {
