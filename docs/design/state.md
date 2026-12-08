@@ -197,10 +197,16 @@ been developed. `oc-state recipe discover --json` shows what changed and what
 is not selected. Use `oc-state recipe select-software` for a verified package
 manager installation and `oc-state recipe select-file` for a configuration,
 skill, integration, or deliberately chosen artifact. Export then combines
-those selections with exact dependency versions, file digests and guest-side
-verification commands. The manifest retains `discovered` and `unresolved`
-reports so unsupported home-local software, removed packages, unselected drift,
-and missing verification methods are not silently omitted.
+those selections with current exact dependency versions, file digests and
+guest-side verification commands. A refresh reconciles retained capabilities
+with new selections and journalled deliberate removals, while preserving
+applicable verification instructions. Discovery is private to the guest's
+`discover`/`check` reports; unselected package names, paths and contents are
+not exported. Selected but unsupported home-local software is reported in the
+manifest's `unresolved` requirements instead of being silently omitted.
+User-scoped Flatpaks and home-scoped npm packages retain their install scope
+during reconstruction, including a home-relative npm global prefix when one is
+configured.
 
 `install` accepts a fresh or baseline-only agent and is idempotent for the same
 recipe. `update` changes only entries owned by that recipe; unmarked personal

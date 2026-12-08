@@ -28,6 +28,8 @@ export interface RecipeDependency {
   version: string;
   scope?: 'system' | 'user' | 'home';
   source?: string;
+  /** Home-relative npm prefix used for user-local global packages. */
+  prefix?: string;
   verify?: string;
 }
 
@@ -172,6 +174,7 @@ export function validateRecipeManifest(manifest: unknown, directory?: string): R
       if (typeof dep.name !== 'string' || !namePattern.test(dep.name) || typeof dep.version !== 'string' || !/^[A-Za-z0-9@+_.:-]+$/.test(dep.version)) throw new Error('recipe dependencies must contain exact name/version pairs');
       if (dep.scope !== undefined && dep.scope !== 'system' && dep.scope !== 'user' && dep.scope !== 'home') throw new Error(`recipe dependency ${dep.name} has an invalid scope`);
       if (dep.source !== undefined && (typeof dep.source !== 'string' || !/^[A-Za-z0-9_.:@+/-]{1,200}$/.test(dep.source))) throw new Error(`recipe dependency ${dep.name} has an invalid source`);
+      if (dep.prefix !== undefined && (dep.manager !== 'npm' || typeof dep.prefix !== 'string' || !dep.prefix.startsWith('~/') || dep.prefix.includes('..') || dep.prefix === '~/')) throw new Error(`recipe dependency ${dep.name} has an invalid npm prefix`);
       if (dep.verify !== undefined && (typeof dep.verify !== 'string' || containsSecret(dep.verify, 'verify'))) throw new Error(`recipe dependency ${dep.name} has an invalid verification command`);
     }
     if (!value.files || typeof value.files !== 'object') throw new Error('directory recipes must contain configuration, skills, integrations and artifacts file lists');

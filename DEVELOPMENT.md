@@ -550,12 +550,21 @@ oc-state recipe select-file --kind configuration --target '~/.config/agent/prefe
 The first operational export creates a persistent recipe identity when the
 agent has no installed recipe. `recipe init` names that draft from the agent
 name. The resulting `recipe.json` contains selected dependencies and files,
-plus `discovered` and `unresolved` arrays. Those arrays make an unselected or
-unsupported capability visible rather than silently dropping it. A home-local
-binary without a source or installer is therefore reported for manual
-reconstruction, while a selected file is still copied by digest into the
-recipe. `recipe select-file` refuses credential-shaped paths such as harness
-auth files and key material.
+plus unresolved requirements for selected capabilities that cannot be
+reconstructed automatically. Discovery remains a private guest report: an
+unselected package, path or home-volume executable is not copied into the
+shared manifest. A deliberately selected home-local binary without a source
+or installer is therefore reported for manual reconstruction, while a
+selected file is still copied by digest into the recipe. `recipe select-file`
+refuses credential-shaped paths such as harness auth files and key material.
+
+Refreshing an installed recipe reconciles its existing capabilities with new
+selections. It refreshes dependency versions from the current inventory,
+retains applicable verification commands, and honors journalled deliberate
+software removals instead of resurrecting removed dependencies. User-scoped
+Flatpaks and home-scoped npm packages are reconstructed without system
+privilege; when npm uses a home-local global prefix, that prefix is retained
+as a home-relative recipe dependency field.
 
 For example, a directory contains `recipe.json` plus only the files named by
 its manifest under `configuration/`, `skills/`, `integrations/` and

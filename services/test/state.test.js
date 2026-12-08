@@ -59,6 +59,24 @@ function operationalArchive(content = "portable configuration\n", verifyCommand 
   });
 }
 
+function operationalManifestArchive(manifest) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recipe-manifest-"));
+  const members = ["recipe.json"];
+  fs.writeFileSync(path.join(dir, "recipe.json"), JSON.stringify(manifest, null, 2));
+  for (const kind of ["configuration", "skills", "integrations", "artifacts"]) {
+    for (const file of manifest.files?.[kind] || []) {
+      const target = path.join(dir, file.source);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file.content || "");
+      delete file.content;
+      members.push(file.source);
+    }
+  }
+  return execFileSync("tar", ["--zstd", "--create", "--file=-", "--sort=name", "--directory", dir, ...members], {
+    env: { ...process.env, PATH: "/usr/bin:/bin" },
+  });
+}
+
 function runConcurrent(s, args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [SCRIPT, ...args], { env: { ...s.env, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
@@ -239,7 +257,7 @@ test("recipe: legacy shareable journal entries survive first operational draft e
   assert.equal(manifest.entries[0].key, "theme");
 });
 
-test("recipe: an ordinary agent exports selected software and files with discovery evidence", () => {
+test("recipe: an ordinary agent exports selected software and files without unselected discovery", () => {
   const source = sandbox();
   const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-tools-"));
   const marker = path.join(fakeBin, "installed");
@@ -302,8 +320,8 @@ exit 0
   assert.equal(manifest.dependencies[0].source, "core");
   assert.ok(manifest.files.skills.some((file) => file.target === "~/.agents/skills/demo/SKILL.md"));
   assert.ok(manifest.files.configuration.some((file) => file.target === "~/.config/portable/config.toml"));
-  assert.ok(manifest.discovered.some((item) => item.name === "extra"));
-  assert.doesNotMatch(JSON.stringify(manifest), /synthetic-secret|auth\.json/);
+  assert.equal(Object.hasOwn(manifest, "discovered"), false);
+  assert.doesNotMatch(JSON.stringify(manifest), /extra|synthetic-secret|auth\.json/);
 
   fs.rmSync(marker);
   result = source.run(["software", "record-remove", "--manager", "pacman", "--name", "demo", "--why", "the experimental tool was removed from this agent"], { env });
@@ -330,6 +348,121 @@ exit 0
   assert.equal(fs.readFileSync(path.join(target.dir, ".config", "portable", "config.toml"), "utf8"), "enabled = false\n");
   assert.equal(fs.readFileSync(path.join(target.dir, "personal.txt"), "utf8"), "keep me\n");
   assert.equal(fs.existsSync(path.join(target.dir, ".codex", "auth.json")), false);
+});
+
+test("recipe: a developed export retains capabilities, refreshes versions, and honors removals", () => {
+  const source = sandbox();
+  const sourceTools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-pacman-"));
+  const sourcePackages = path.join(sourceTools, "packages");
+  fs.writeFileSync(sourcePackages, "base 1.0-1\n");
+  fs.writeFileSync(path.join(sourceTools, "pacman"), `#!/bin/sh
+if [ "$1" = "-Qqe" ]; then awk '{print $1}' "$FAKE_PACMAN_STATE"; exit 0; fi
+if [ "$1" = "-Q" ] && [ -z "$2" ]; then cat "$FAKE_PACMAN_STATE"; exit 0; fi
+if [ "$1" = "-Q" ]; then awk -v name="$2" '$1 == name { print; found=1 } END { exit found ? 0 : 1 }' "$FAKE_PACMAN_STATE"; exit $?; fi
+if [ "$1" = "-Qi" ]; then awk -v name="$2" '$1 == name { print "Name : " $1; print "Version : " $2; print "Repository : core"; found=1 } END { exit found ? 0 : 1 }' "$FAKE_PACMAN_STATE"; exit $?; fi
+exit 0
+`);
+  fs.writeFileSync(path.join(sourceTools, "sudo"), "#!/bin/sh\nexec \"$@\"\n");
+  fs.writeFileSync(path.join(sourceTools, "npm"), "#!/bin/sh\nprintf '{}'");
+  for (const file of ["pacman", "sudo", "npm"]) fs.chmodSync(path.join(sourceTools, file), 0o755);
+  const env = { PATH: `${sourceTools}:/usr/bin:/bin`, FAKE_PACMAN_STATE: sourcePackages };
+
+  assert.equal(source.run(["baseline"], { env }).code, 0);
+  fs.writeFileSync(sourcePackages, "base 1.0-1\ndemo 1.2-1\nextra 2.0-1\n");
+  let result = source.run(["recipe", "select-software", "--manager", "pacman", "--name", "demo", "--why", "the retained tool is required", "--verify", "pacman -Q demo"], { env });
+  assert.equal(result.code, 0, result.out);
+  const first = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+
+  const target = sandbox();
+  const targetTools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-pacman-target-"));
+  const targetPackages = path.join(targetTools, "packages");
+  fs.copyFileSync(sourcePackages, targetPackages);
+  for (const file of ["pacman", "sudo", "npm"]) fs.copyFileSync(path.join(sourceTools, file), path.join(targetTools, file));
+  for (const file of ["pacman", "sudo", "npm"]) fs.chmodSync(path.join(targetTools, file), 0o755);
+  const targetEnv = { PATH: `${targetTools}:/usr/bin:/bin`, FAKE_PACMAN_STATE: targetPackages };
+  assert.equal(target.run(["baseline"], { env: targetEnv }).code, 0);
+  result = target.run(["recipe", "install"], { env: targetEnv, input: first });
+  assert.equal(result.code, 0, result.out);
+
+  result = target.run(["recipe", "select-software", "--manager", "pacman", "--name", "extra", "--why", "the newly developed tool is also required"], { env: targetEnv });
+  assert.equal(result.code, 0, result.out);
+  fs.writeFileSync(targetPackages, "base 1.0-1\ndemo 1.3-1\nextra 2.0-1\n");
+  let second = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...target.env, ...targetEnv }, maxBuffer: 4 * 1024 * 1024 });
+  let exported = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-reconciled-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", exported], { input: second });
+  let manifest = JSON.parse(fs.readFileSync(path.join(exported, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.name, dependency.version]), [["demo", "1.3-1"], ["extra", "2.0-1"]]);
+  assert.ok(manifest.verify.some((check) => check.name === "software.pacman.demo" && check.command === "pacman -Q demo"));
+
+  fs.writeFileSync(targetPackages, "base 1.0-1\nextra 2.0-1\n");
+  result = target.run(["software", "record-remove", "--manager", "pacman", "--name", "demo", "--why", "the experimental tool was deliberately removed"], { env: targetEnv });
+  assert.equal(result.code, 0, result.out);
+  second = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...target.env, ...targetEnv }, maxBuffer: 4 * 1024 * 1024 });
+  exported = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-reconciled-removed-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", exported], { input: second });
+  manifest = JSON.parse(fs.readFileSync(path.join(exported, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => dependency.name), ["extra"]);
+  assert.doesNotMatch(JSON.stringify(manifest), /demo|pacman -Q demo/);
+});
+
+test("recipe: user-scoped npm and Flatpak dependencies do not escalate", () => {
+  const target = sandbox();
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-user-tools-"));
+  const npmMarker = path.join(tools, "npm-installed");
+  const npmLog = path.join(tools, "npm.log");
+  const flatpakMarker = path.join(tools, "flatpak-installed");
+  const sudoMarker = path.join(tools, "sudo-used");
+  fs.writeFileSync(path.join(tools, "npm"), `#!/bin/sh
+if [ "$1" = "--prefix" ]; then shift 2; fi
+case "$1" in
+  list) if [ -f "$NPM_MARKER" ]; then printf '{"dependencies":{"demo":{"version":"1.2.3"}}}'; else printf '{}'; fi ;;
+  install) printf '%s\\n' "$*" > "$NPM_LOG"; touch "$NPM_MARKER" ;;
+esac
+`);
+  fs.writeFileSync(path.join(tools, "flatpak"), `#!/bin/sh
+if [ "$1" = "--user" ] && [ "$2" = "info" ]; then
+  if [ -f "$FLATPAK_MARKER" ]; then printf '4.5'; exit 0; else exit 1; fi
+fi
+if [ "$1" = "install" ] && [ "$2" = "--user" ]; then touch "$FLATPAK_MARKER"; exit 0; fi
+exit 1
+`);
+  fs.writeFileSync(path.join(tools, "sudo"), `#!/bin/sh\ntouch "$SUDO_MARKER"\nexit 1\n`);
+  for (const file of ["npm", "flatpak", "sudo"]) fs.chmodSync(path.join(tools, file), 0o755);
+  const env = {
+    PATH: `${tools}:/usr/bin:/bin`, NPM_MARKER: npmMarker, NPM_LOG: npmLog,
+    FLATPAK_MARKER: flatpakMarker, SUDO_MARKER: sudoMarker,
+  };
+  const manifest = {
+    format: "fauxmarchy-shareable-recipe", version: 2, id: "scope.recipe", name: "Scope recipe", entries: [], artifacts: [],
+    dependencies: [
+      { manager: "npm", name: "demo", version: "1.2.3", scope: "home", source: "npm-registry", prefix: "~/.local" },
+      { manager: "flatpak", name: "org.example.App", version: "4.5", scope: "user", source: "flathub" },
+    ],
+    files: { configuration: [], skills: [], integrations: [], artifacts: [] }, verify: [],
+  };
+  assert.equal(target.run(["baseline"], { env }).code, 0);
+  const archive = operationalManifestArchive(manifest);
+  const result = target.run(["recipe", "install"], { env, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.match(fs.readFileSync(npmLog, "utf8"), /install --global/);
+  assert.equal(fs.existsSync(sudoMarker), false);
+});
+
+test("recipe: selected unsupported home software is disclosed as unresolved", () => {
+  const source = sandbox();
+  const executable = path.join(source.dir, ".local", "bin", "custom-tool");
+  fs.mkdirSync(path.dirname(executable), { recursive: true });
+  fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(executable, 0o755);
+  assert.equal(source.run(["baseline"]).code, 0);
+  const selected = source.run(["recipe", "select-software", "--manager", "home", "--name", "~/.local/bin/custom-tool", "--why", "the selected tool has no portable installer"], { env: { PATH: "/usr/bin:/bin" } });
+  assert.equal(selected.code, 0, selected.out);
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024 });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-unresolved-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.ok(manifest.unresolved.some((item) => item.identity === "home:~/.local/bin/custom-tool:home"));
+  assert.match(JSON.stringify(manifest), /no portable installer/);
 });
 
 test("state: export/import carries the manifest and blobs, but not recorded changes over", () => {

@@ -108,7 +108,7 @@ function parseFlatpakInventory(text, scope) {
       version: version || "unknown",
       scope,
       source: origin || "unknown",
-      verification: `flatpak info ${name}`,
+      verification: `flatpak ${scope === "system" ? "--system" : "--user"} info ${name}`,
       reconstructable: Boolean(origin && origin !== "unknown"),
     }];
   });
@@ -133,8 +133,32 @@ function parseNpmInventory(text, scope = "home") {
 }
 
 function npmGlobalScope() {
-  const root = run("npm", ["root", "--global"]).trim();
+  const root = npmGlobalRoot();
   return root && !root.startsWith(`${os.homedir()}${path.sep}`) ? "system" : "home";
+}
+
+function npmGlobalRoot() {
+  return run("npm", ["root", "--global"]).trim();
+}
+
+function npmGlobalPrefix() {
+  const root = npmGlobalRoot();
+  if (!root) return null;
+  const resolved = path.resolve(root);
+  const home = path.resolve(os.homedir());
+  if (resolved !== home && !resolved.startsWith(`${home}${path.sep}`)) return null;
+  const relative = path.relative(home, resolved).split(path.sep).join("/");
+  for (const suffix of ["lib/node_modules", "node_modules"]) {
+    if (relative === suffix) return "~/";
+    if (relative.endsWith(`/${suffix}`)) return `~/${relative.slice(0, -suffix.length - 1)}`;
+  }
+  return null;
+}
+
+function npmRecipeArgs(dependency, args) {
+  return dependency.scope === "home" && dependency.prefix
+    ? ["--prefix", homeTarget(dependency.prefix), ...args]
+    : args;
 }
 
 function discoverHomeExecutables(home = os.homedir()) {
@@ -173,9 +197,12 @@ function discoverSoftware(opts = {}) {
       ...parseFlatpakInventory(run("flatpak", ["--user", "list", "--columns=application,version,origin"]), "user"),
       ...parseFlatpakInventory(run("flatpak", ["--system", "list", "--columns=application,version,origin"]), "system"),
     ];
-  const npm = opts.npm !== undefined
-    ? parseNpmInventory(opts.npm)
-    : parseNpmInventory(run("npm", ["list", "--global", "--depth=0", "--json"]), npmGlobalScope());
+  const npmScope = opts.npmScope || (opts.npm !== undefined ? "home" : npmGlobalScope());
+  const npmPrefix = opts.npmPrefix !== undefined ? opts.npmPrefix : (opts.npm !== undefined ? null : npmGlobalPrefix());
+  const npm = (opts.npm !== undefined
+    ? parseNpmInventory(opts.npm, npmScope)
+    : parseNpmInventory(run("npm", ["list", "--global", "--depth=0", "--json"]), npmScope))
+    .map((item) => npmPrefix ? { ...item, prefix: npmPrefix } : item);
   const local = opts.homeExecutables !== undefined ? opts.homeExecutables : discoverHomeExecutables();
   const byIdentity = new Map();
   for (const item of [...pacman, ...flatpak, ...npm, ...local]) {
@@ -190,7 +217,8 @@ function softwareIdentity(item) {
 }
 
 function softwareKey(manager, name) {
-  return `${manager}:${name.replaceAll("/", "-")}:${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+  const safeName = name.replaceAll(/[^A-Za-z0-9@+_.:-]/g, "-");
+  return `${manager}:${safeName}:${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 }
 
 // ─── the journal ────────────────────────────────────────────────────────────
@@ -984,7 +1012,18 @@ function recipeName() {
 }
 
 function ensureRecipeDraft(name = null) {
+  const installed = recipeInstallMetadata();
   const current = readRecipeDraft();
+  if (installed?.id && (!current || current.id !== installed.id)) {
+    // An operational install already owns this guest.  New selections must
+    // extend that recipe rather than acquiring a fresh host-derived identity.
+    return {
+      format: "fauxmarchy-recipe-draft",
+      version: 1,
+      id: installed.id,
+      name: installed.name || name || "shareable-agent-recipe",
+    };
+  }
   if (current) {
     if (name && current.name !== name) {
       if (current.name !== "shareable-agent-recipe") throw new Error(`recipe draft already belongs to '${current.name}'; choose a new agent recipe name`);
@@ -1048,7 +1087,7 @@ function recipeFileSelections(events = readJournal(), id = recipeIdentity()) {
   const state = currentState(events);
   return Object.values(state.recipe_files || {})
     .filter((entry) => belongsToRecipe(entry, id))
-    .map((entry) => entry.value)
+    .map((entry) => ({ ...(entry.value || {}), verify: entry.verify || null }))
     .filter((file) => file && typeof file === "object");
 }
 
@@ -1098,6 +1137,80 @@ function recipeDiscovery(manifestId = recipeIdentity(), providedInventory = null
     if (!entry.verify) unresolved.push({ kind: "entry", identity: `${entry.area}.${entry.key}`, reason: "selected capability has no verification method" });
   }
   return { inventory, drift, discovered, unresolved };
+}
+
+function recipeDependencyKey(dependency) {
+  return `${dependency.manager}:${dependency.name}`;
+}
+
+function findInstalledSoftware(inventory, dependency) {
+  const scope = dependency.scope || (dependency.manager === "pacman" ? "system" : dependency.manager === "flatpak" ? "user" : "home");
+  const exact = inventory.find((item) => item.manager === dependency.manager && item.name === dependency.name && item.scope === scope);
+  if (exact) return exact;
+  const matches = inventory.filter((item) => item.manager === dependency.manager && item.name === dependency.name);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function reconcileRecipeDependencies(identity, installed, events = readJournal()) {
+  const state = currentState(events);
+  const selected = Object.values(state.software || {})
+    .filter((entry) => belongsToRecipe(entry, identity))
+    .map((entry) => ({ ...(entry.value || {}), verify: entry.verify || entry.value?.verification }))
+    .filter((value) => value && typeof value === "object");
+  const previous = (installed?.dependencies || [])
+    .filter((dependency) => dependency && dependency.manager && dependency.name)
+    .map((dependency) => ({
+      ...dependency,
+      version: dependency.version || dependency.resolved_version,
+    }))
+    .filter((dependency) => dependency.version);
+  const candidates = new Map();
+  for (const dependency of selected) candidates.set(recipeDependencyKey(dependency), dependency);
+  for (const dependency of previous) {
+    if (!candidates.has(recipeDependencyKey(dependency))) candidates.set(recipeDependencyKey(dependency), dependency);
+  }
+  const removed = new Set(events
+    .filter((event) => event?.kind === "remove" && event.area === "software")
+    .map((event) => event.key));
+  const inventory = discoverSoftware();
+  const dependencies = [];
+  const unresolved = [];
+  for (const candidate of candidates.values()) {
+    if (removed.has(softwareKey(candidate.manager, candidate.name))) continue;
+    const actual = findInstalledSoftware(inventory, candidate);
+    if (!actual) {
+      unresolved.push({
+        kind: "software",
+        identity: softwareIdentity(candidate),
+        reason: `selected or previously installed software is no longer present; record an intentional removal before exporting`,
+      });
+      continue;
+    }
+    if (typeof actual.version !== "string" || !actual.version) {
+      unresolved.push({ kind: "software", identity: softwareIdentity(candidate), reason: "installed software has no reconstructable version" });
+      continue;
+    }
+    if (!["pacman", "flatpak", "npm"].includes(actual.manager) || actual.reconstructable === false) {
+      unresolved.push({
+        kind: "software",
+        identity: softwareIdentity(actual),
+        reason: actual.reason || `selected software uses unsupported reconstruction manager ${actual.manager}`,
+      });
+      continue;
+    }
+    const previousVerification = candidate.verify || candidate.verification;
+    const item = actual.manager === "pacman" ? inventorySoftware(actual.manager, actual.name, actual.scope) || actual : actual;
+    dependencies.push({
+      manager: item.manager,
+      name: item.name,
+      version: item.version,
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.prefix ? { prefix: item.prefix } : (candidate.prefix ? { prefix: candidate.prefix } : {})),
+      ...(item.verification || previousVerification ? { verify: item.verification || previousVerification } : {}),
+    });
+  }
+  return { dependencies, unresolved };
 }
 
 function recipeManifest(events = readJournal()) {
@@ -1173,6 +1286,7 @@ function validateRecipeManifest(manifest, directory = null) {
       }
       if (dependency.scope !== undefined && !["system", "user", "home"].includes(dependency.scope)) throw new Error(`operational recipe dependency ${dependency.name} has an invalid scope`);
       if (dependency.source !== undefined && (typeof dependency.source !== "string" || !/^[A-Za-z0-9_.:@+/-]{1,200}$/.test(dependency.source))) throw new Error(`operational recipe dependency ${dependency.name} has an invalid source`);
+      if (dependency.prefix !== undefined && (dependency.manager !== "npm" || typeof dependency.prefix !== "string" || !dependency.prefix.startsWith("~/") || dependency.prefix.includes("..") || dependency.prefix === "~/")) throw new Error(`operational recipe dependency ${dependency.name} has an invalid npm prefix`);
       if (dependency.verify !== undefined && (typeof dependency.verify !== "string" || containsSecret(dependency.verify, "verify"))) throw new Error(`operational recipe dependency ${dependency.name} has an invalid verification command`);
     }
     if (!manifest.files || typeof manifest.files !== "object") throw new Error("operational recipe files are missing");
@@ -1417,56 +1531,20 @@ function exportOperationalRecipe(outputFd = 1) {
   const name = installed?.name || recipeName();
   const selectedEntries = selectedRecipeEntries(readJournal(), identity)
     .filter((entry) => entry.area !== "recipe_files");
-  const state = currentState();
-  const selectedSoftware = Object.values(state.software || {})
-    .filter((entry) => belongsToRecipe(entry, identity))
-    .map((entry) => entry.value)
-    .filter((value) => value && typeof value === "object");
-  const dependencyValues = [];
-  const unresolved = [];
-  for (const item of selectedSoftware) {
-    if (!["pacman", "flatpak", "npm"].includes(item.manager) || item.reconstructable === false || !item.version) {
-      unresolved.push({
-        kind: "software",
-        identity: softwareIdentity(item),
-        reason: item.reason || `selected software uses unsupported reconstruction manager ${item.manager}`,
-      });
-      continue;
-    }
-    dependencyValues.push({
-      manager: item.manager,
-      name: item.name,
-      version: item.version,
-      ...(item.scope ? { scope: item.scope } : {}),
-      ...(item.source ? { source: item.source } : {}),
-      ...(item.verification ? { verify: item.verification } : {}),
-    });
-  }
-  for (const item of (installed?.dependencies || [])) {
-    if (!item || !item.manager || !item.name || !(item.version || item.resolved_version)) continue;
-    dependencyValues.push({
-      manager: item.manager,
-      name: item.name,
-      version: item.version || item.resolved_version,
-      ...(item.scope ? { scope: item.scope } : {}),
-      ...(item.source ? { source: item.source } : {}),
-      ...(item.verify ? { verify: item.verify } : {}),
-    });
-  }
-  const dependencyIdentities = new Set();
-  const dependencies = dependencyValues.filter((item) => {
-    const identityValue = `${item.manager}:${item.name}:${item.scope || "unknown"}`;
-    if (dependencyIdentities.has(identityValue)) return false;
-    dependencyIdentities.add(identityValue);
-    return true;
-  }).sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
+  const reconciled = reconcileRecipeDependencies(identity, installed);
+  const dependencies = reconciled.dependencies.sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
+  const unresolved = [...reconciled.unresolved];
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-operational-recipe-export-"));
   try {
     const files = { configuration: [], skills: [], integrations: [], artifacts: [] };
     const sources = new Set();
+    const fileVerificationCommands = new Map();
     const recordedFiles = recipeFileSelections(readJournal(), identity);
-    const filesToExport = recordedFiles.length ? recordedFiles : (installed?.files || []);
+    const filesByTarget = new Map();
+    for (const file of installed?.files || []) if (file?.target) filesByTarget.set(file.target, file);
+    for (const file of recordedFiles) if (file?.target) filesByTarget.set(file.target, file);
+    const filesToExport = [...filesByTarget.values()];
     for (const file of filesToExport) {
       if (!file || !RECIPE_FILE_KINDS.includes(file.kind)) {
         unresolved.push({ kind: "file", identity: String(file?.target || "unknown"), reason: "selected file has no supported recipe category" });
@@ -1494,6 +1572,7 @@ function exportOperationalRecipe(outputFd = 1) {
         ...(file.mode === undefined ? {} : { mode: file.mode }),
       };
       files[file.kind].push(exported);
+      if (file.verify) fileVerificationCommands.set(source, file.verify);
       sources.add(source);
     }
 
@@ -1511,6 +1590,9 @@ function exportOperationalRecipe(outputFd = 1) {
 
     const verificationPlan = [];
     const verificationNames = new Set();
+    const previousChecks = new Map((installed?.verification_plan || [])
+      .filter((check) => check && typeof check.name === "string" && typeof check.command === "string")
+      .map((check) => [check.name, check]));
     for (const entry of selectedEntries) {
       if (!entry.verify || verificationNames.has(`${entry.area}.${entry.key}`)) continue;
       verificationNames.add(`${entry.area}.${entry.key}`);
@@ -1525,10 +1607,15 @@ function exportOperationalRecipe(outputFd = 1) {
     }
     for (const kind of RECIPE_FILE_KINDS) for (const file of files[kind]) {
       const name = `file.${kind}.${file.source.replace(/[^A-Za-z0-9_.:-]/g, "-")}`.slice(0, 120);
-      verificationPlan.push({ name, command: `test -f ${portableHomeTarget(file.target)} && test "$(sha256sum ${portableHomeTarget(file.target)} | awk '{print $1}')" = ${shellQuote(file.sha256)}` });
+      if (verificationNames.has(name)) continue;
+      verificationNames.add(name);
+      const generated = `test -f ${portableHomeTarget(file.target)} && test "$(sha256sum ${portableHomeTarget(file.target)} | awk '{print $1}')" = ${shellQuote(file.sha256)}`;
+      const previous = previousChecks.get(name)?.command;
+      const selected = fileVerificationCommands.get(file.source);
+      const selectedPreserved = selected && !selected.includes("sha256sum") ? selected : null;
+      const preserved = previous && !previous.includes("sha256sum") ? previous : null;
+      verificationPlan.push({ name, command: selectedPreserved || preserved || generated });
     }
-    const discovery = recipeDiscovery(identity);
-    unresolved.push(...discovery.unresolved.filter((item) => !unresolved.some((existing) => JSON.stringify(existing) === JSON.stringify(item))));
 
     const manifest = {
       format: RECIPE_FORMAT,
@@ -1540,7 +1627,6 @@ function exportOperationalRecipe(outputFd = 1) {
       dependencies,
       files,
       verify: verificationPlan,
-      discovered: discovery.discovered,
       unresolved,
     };
     validateRecipeManifest(manifest, tempRoot);
@@ -1613,8 +1699,8 @@ function inventorySoftware(manager, name, scope = null) {
 function softwareVerification(item) {
   if (item.verification) return item.verification;
   if (item.manager === "pacman") return `pacman -Q ${item.name}`;
-  if (item.manager === "flatpak") return `flatpak info ${item.name}`;
-  if (item.manager === "npm") return `npm list --global --depth=0 ${item.name}`;
+  if (item.manager === "flatpak") return `flatpak ${item.scope === "system" ? "--system" : "--user"} info ${item.name}`;
+  if (item.manager === "npm") return `npm${item.prefix ? ` --prefix ${portableHomeTarget(item.prefix)}` : ""} list --global --depth=0 ${item.name}`;
   if (item.manager === "home") return `test -x ${item.name}`;
   return null;
 }
@@ -1626,6 +1712,7 @@ function softwareValue(item, extra = {}) {
     version: item.version,
     scope: item.scope || "unknown",
     source: item.source || item.manager,
+    ...(item.prefix ? { prefix: item.prefix } : {}),
     verification: softwareVerification(item),
     reconstructable: item.reconstructable !== false,
     ...extra,
@@ -1728,13 +1815,13 @@ function resolveRecipeDependencies(manifest) {
   const resolved = [];
   for (const dependency of manifest.dependencies || []) {
     let actual = null;
-    const scope = dependency.scope || (dependency.manager === "pacman" ? "system" : "home");
+    const scope = dependency.scope || (dependency.manager === "pacman" ? "system" : dependency.manager === "flatpak" ? "user" : "home");
     if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
     else if (dependency.manager === "flatpak") {
-      const result = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+      const result = spawnSync("flatpak", [scope === "system" ? "--system" : "--user", "info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
       if (result.status === 0) actual = String(result.stdout || "").trim() || "unknown";
     } else if (dependency.manager === "npm") {
-      const result = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+      const result = spawnSync("npm", npmRecipeArgs({ ...dependency, scope }, ["list", "--global", "--depth=0", dependency.name, "--json"]), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
       const parsed = jsonOutput(String(result.stdout || ""));
       actual = parsed?.dependencies?.[dependency.name]?.version || null;
     }
@@ -1754,7 +1841,7 @@ function resolveRecipeDependencies(manifest) {
         command = scope === "system" ? "sudo" : "npm";
         args = scope === "system"
           ? ["npm", "install", "--global", "--no-audit", "--no-fund", `${dependency.name}@${dependency.version}`]
-          : ["install", "--global", "--no-audit", "--no-fund", `${dependency.name}@${dependency.version}`];
+          : npmRecipeArgs({ ...dependency, scope }, ["install", "--global", "--no-audit", "--no-fund", `${dependency.name}@${dependency.version}`]);
       } else {
         throw new Error(`unsupported dependency manager ${dependency.manager}`);
       }
@@ -1762,10 +1849,10 @@ function resolveRecipeDependencies(manifest) {
       if (result.status !== 0) throw new Error(`could not install ${dependency.manager} dependency ${dependency.name}=${dependency.version}: ${String(result.stderr || result.stdout || "install failed").trim()}`);
       if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
       else if (dependency.manager === "npm") {
-        const check = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        const check = spawnSync("npm", npmRecipeArgs({ ...dependency, scope }, ["list", "--global", "--depth=0", dependency.name, "--json"]), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
         actual = jsonOutput(String(check.stdout || ""))?.dependencies?.[dependency.name]?.version || null;
       } else {
-        const check = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        const check = spawnSync("flatpak", [scope === "system" ? "--system" : "--user", "info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
         actual = check.status === 0 ? String(check.stdout || "").trim() : null;
       }
     }
@@ -1898,10 +1985,12 @@ function functionalVerifyRecipe(inputFd = 0) {
       let actual = null;
       if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
       else if (dependency.manager === "npm") {
-        const check = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        const scope = dependency.scope || "home";
+        const check = spawnSync("npm", npmRecipeArgs({ ...dependency, scope }, ["list", "--global", "--depth=0", dependency.name, "--json"]), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
         actual = jsonOutput(String(check.stdout || ""))?.dependencies?.[dependency.name]?.version || null;
       } else if (dependency.manager === "flatpak") {
-        const check = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        const scope = dependency.scope || "user";
+        const check = spawnSync("flatpak", [scope === "system" ? "--system" : "--user", "info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
         actual = check.status === 0 ? String(check.stdout || "").trim() : null;
       }
       const recorded = (installed.dependencies || []).find((item) => item.name === dependency.name);
