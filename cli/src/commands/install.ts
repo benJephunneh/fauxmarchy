@@ -19,7 +19,8 @@ function agentName(manifest: RecipeManifest, directory: string): string {
   return name;
 }
 
-function ensureRunning(name: string, opts: { graphics?: 'gl' | 'vnc' | 'none'; harness?: string }): ReturnType<typeof readAgentJson> {
+function ensureRunning(name: string, opts: { graphics?: 'gl' | 'vnc' | 'none'; harness?: string }, create = true): ReturnType<typeof readAgentJson> {
+  if (!agentExists(name) && !create) jsonErr(`Agent '${name}' not found; verification never creates agents.`);
   if (!agentExists(name)) {
     // createAgent always attaches a fresh home volume to the already provisioned
     // golden image. This keeps the recipe flow on the existing lifecycle path and
@@ -66,6 +67,18 @@ export function installDirectory(directory: string, name: string | undefined, op
   const existed = agentExists(target);
   const agent = ensureRunning(target, opts);
   if (!syncStateTool(target)) jsonErr(`Could not deploy the current state tool into '${target}'.`);
+  if (existed) {
+    const status = spawnSync('ssh', sshArgs(agent, 'oc-state recipe status --json'), {
+      stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+    });
+    if ((status.status ?? 1) !== 0) jsonErr(`Could not inspect the installed recipe in '${target}'.`);
+    const output = String(status.stdout || '').trim();
+    let installed: { id?: string } | null = null;
+    try { installed = output && output !== 'null' ? JSON.parse(output) : null; }
+    catch { jsonErr(`Installed recipe status in '${target}' did not return JSON.`); }
+    if (!installed?.id) jsonErr(`Agent '${target}' has no installed operational recipe; refusing an implicit update. Choose a fresh name.`);
+    if (installed.id !== manifest.id) jsonErr(`Agent '${target}' belongs to recipe '${installed.id}', not '${manifest.id}'; refusing to overwrite an unrelated agent.`);
+  }
   const packed = pack(directory);
   try {
     const operation = existed ? 'update' : 'install';
@@ -102,7 +115,8 @@ export function registerInstallCommand(program: Command): void {
             else info(`Recipe '${packed.manifest.name}' has valid archive integrity (${packed.manifest.id}).`);
             return;
           }
-          const agent = ensureRunning(name, {});
+          const agent = ensureRunning(name, {}, false);
+          if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
           const result = sendArchive(agent, 'oc-state recipe functional-verify --json', packed.archive);
           if (result.status !== 0) jsonErr(`Guest functionality verification failed: ${result.output.trim()}`);
           let functionality: unknown;

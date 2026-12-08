@@ -57,6 +57,10 @@ const SECRET_VALUE = [
   /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 const FILE_KINDS: RecipeFileKind[] = ['configuration', 'skills', 'integrations', 'artifacts'];
+const RECIPE_REPOSITORY_METADATA = new Set([
+  '.gitignore', '.gitattributes', '.gitmodules', 'README', 'README.md',
+  'LICENSE', 'LICENSE.md', 'CHANGELOG.md',
+]);
 
 function digest(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -247,6 +251,11 @@ export function readDirectoryRecipe(directory: string): RecipeManifest {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const rel = relative ? `${relative}/${entry.name}` : entry.name;
       const full = path.join(current, entry.name);
+      // A cloned recipe repository necessarily carries Git's control directory
+      // (and often a small README/license). These are repository metadata, not
+      // recipe payload; packRecipeDirectory still includes only manifest-listed
+      // files, so none of them can cross the install boundary.
+      if (rel === '.git' || rel.startsWith('.git/') || (!relative && RECIPE_REPOSITORY_METADATA.has(entry.name))) continue;
       if (entry.isSymbolicLink()) throw new Error(`recipe directory contains a symlink: ${rel}`);
       if (entry.isDirectory()) walk(full, rel);
       else if (entry.isFile() && !listed.has(rel)) throw new Error(`recipe directory contains an unreferenced file: ${rel}`);

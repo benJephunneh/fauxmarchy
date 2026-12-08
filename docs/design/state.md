@@ -177,7 +177,8 @@ validated; opt-in is not permission to publish a secret.
 Recipe lifecycle commands are:
 
 ```
-./open-computer recipe init agent shared.recipe.tar.zst    # create, refusing overwrite
+./open-computer recipe init agent ./recipes/demo          # export an installed v2 directory, refusing overwrite
+./open-computer recipe export agent ./recipes/demo        # export/refresh an operational v2 directory
 ./open-computer recipe install fresh-agent shared.recipe.tar.zst
 ./open-computer recipe update lived-in-agent shared.recipe.tar.zst
 ./open-computer recipe export agent [shared.recipe.tar.zst]
@@ -204,7 +205,9 @@ The guest stores the persistent recipe id and resolved dependency versions in
 `~/.fauxmarchy/recipe-install.json`. A later install/update with another id is
 refused. File replacement is per-file atomic with rollback on failure, and an
 existing target without matching ownership is treated as personal state rather
-than overwritten.
+than overwritten. The host directory installer ignores cloned-repository
+metadata such as `.git` while packaging only manifest-listed files. Verification
+of a named agent requires that the agent already exists; it never creates one.
 
 The private commands remain:
 

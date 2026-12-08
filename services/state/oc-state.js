@@ -78,13 +78,15 @@ function lines(text) {
 
 // ─── the journal ────────────────────────────────────────────────────────────
 
+function appendUnlocked(event) {
+  ensureDir(STATE_DIR);
+  fs.appendFileSync(JOURNAL, JSON.stringify(event) + "\n");
+  materialise();
+  return event;
+}
+
 function append(event) {
-  return withJournalLock(() => {
-    ensureDir(STATE_DIR);
-    fs.appendFileSync(JOURNAL, JSON.stringify(event) + "\n");
-    materialise();
-    return event;
-  });
+  return withJournalLock(() => appendUnlocked(event));
 }
 
 function readJournal() {
@@ -411,28 +413,30 @@ function record({ area, key, value, why, verify, artifact, writer = "agent", sha
     throw new Error("record needs a why: a future agent restoring this must know what it was for");
   }
 
-  let stored = null;
-  if (artifact) {
-    const src = artifact.replace(/^~/, os.homedir());
-    if (!fs.existsSync(src)) throw new Error(`artifact not found: ${src}`);
-    ensureDir(BLOBS);
-    const hash = sha256File(src);
-    const dest = path.join(BLOBS, hash);
-    if (!fs.existsSync(dest)) fs.copyFileSync(src, dest);
-    stored = `blob:sha256:${hash}`;
-  }
+  return withJournalLock(() => {
+    let stored = null;
+    if (artifact) {
+      const src = artifact.replace(/^~/, os.homedir());
+      if (!fs.existsSync(src)) throw new Error(`artifact not found: ${src}`);
+      ensureDir(BLOBS);
+      const hash = sha256File(src);
+      const dest = path.join(BLOBS, hash);
+      if (!fs.existsSync(dest)) fs.copyFileSync(src, dest);
+      stored = `blob:sha256:${hash}`;
+    }
 
-  return append({
-    ts: new Date().toISOString(),
-    writer,
-    area,
-    key,
-    value: value === undefined ? null : value,
-    why,
-    verify: verify || null,
-    artifact: stored,
-    shareable: shareable === true,
-    recipe_id: shareable === true ? recipe_id || null : null,
+    return appendUnlocked({
+      ts: new Date().toISOString(),
+      writer,
+      area,
+      key,
+      value: value === undefined ? null : value,
+      why,
+      verify: verify || null,
+      artifact: stored,
+      shareable: shareable === true,
+      recipe_id: shareable === true ? recipe_id || null : null,
+    });
   });
 }
 
@@ -640,6 +644,15 @@ function recoverTransactions() {
     const stage = safeTransactionPath(marker.stage, ".oc-state-stage-");
     if (marker.phase === "prepared") {
       if (stage && fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+      // A process can die after renaming the live state directory but before
+      // recording the `old-moved` phase. The marker still says `prepared`, so
+      // restore the known-good directory before removing the marker.
+      if (previous && fs.existsSync(previous) && !fs.existsSync(STATE_DIR)) {
+        fs.renameSync(previous, STATE_DIR);
+      }
+      if (previous && fs.existsSync(previous) && fs.existsSync(STATE_DIR)) {
+        fs.rmSync(previous, { recursive: true, force: true });
+      }
     } else if (marker.phase === "old-moved") {
       if (!previous || !fs.existsSync(previous)) throw new Error(`cannot recover interrupted state import: missing backup for ${name}`);
       if (fs.existsSync(STATE_DIR)) fs.rmSync(STATE_DIR, { recursive: true, force: true });
@@ -723,6 +736,9 @@ function commitStateDirectory(stage) {
     }
     if (previous) {
       fs.renameSync(STATE_DIR, previous);
+      if (process.env.FAUXMARCHY_TEST_FAIL_COMMIT_PHASE === "old-moved-before-marker") {
+        throw new Error("test failure at state replacement boundary: old-moved-before-marker");
+      }
       marker.phase = "old-moved";
       fs.writeFileSync(markerPath, JSON.stringify(marker) + "\n", { mode: 0o600 });
       if (process.env.FAUXMARCHY_TEST_FAIL_COMMIT_PHASE === "old-moved") {
@@ -740,6 +756,7 @@ function commitStateDirectory(stage) {
   } catch (error) {
     // The marker and backup remain if recovery itself cannot finish. Never
     // remove the only known-good state merely because an import failed.
+    if (error && typeof error === "object") error.stateInstalled = marker.phase === "new-installed";
     throw error;
   }
 }
@@ -1112,6 +1129,74 @@ function recipeInstallMetadata() {
   return metadata;
 }
 
+function exportOperationalRecipe(outputFd = 1) {
+  const installed = recipeInstallMetadata();
+  if (!installed) throw new Error("no operational recipe is installed");
+  if (!Array.isArray(installed.files)) throw new Error("installed recipe does not contain exportable files");
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-operational-recipe-export-"));
+  try {
+    const files = { configuration: [], skills: [], integrations: [], artifacts: [] };
+    const sources = new Set();
+    for (const file of installed.files) {
+      if (!file || !RECIPE_FILE_KINDS.includes(file.kind)) {
+        throw new Error("installed recipe contains a file without an exportable kind");
+      }
+      const fallbackSource = typeof file.source === "string"
+        ? file.source
+        : `${file.kind}/${String(file.target || "").replace(/^~\//, "")}`;
+      const source = path.posix.normalize(fallbackSource);
+      if (source !== fallbackSource || !source.startsWith(`${file.kind}/`) || source.includes("..") || sources.has(source)) {
+        throw new Error(`installed recipe contains an unsafe or duplicate source: ${fallbackSource}`);
+      }
+      const target = homeTarget(file.target);
+      if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink()) {
+        throw new Error(`installed recipe file is missing or not a regular file: ${file.target}`);
+      }
+      if (sha256File(target) !== file.sha256) throw new Error(`installed recipe file changed since installation: ${file.target}`);
+      const destination = path.join(tempRoot, source);
+      ensureDir(path.dirname(destination));
+      fs.copyFileSync(target, destination);
+      const exported = {
+        source,
+        target: file.target,
+        sha256: file.sha256,
+        ...(file.mode === undefined ? {} : { mode: file.mode }),
+      };
+      files[file.kind].push(exported);
+      sources.add(source);
+    }
+
+    const manifest = {
+      format: RECIPE_FORMAT,
+      version: OPERATIONAL_RECIPE_VERSION,
+      id: installed.id,
+      name: installed.name,
+      entries: [],
+      artifacts: [],
+      dependencies: (installed.dependencies || []).map((dependency) => ({
+        manager: dependency.manager,
+        name: dependency.name,
+        version: dependency.version || dependency.resolved_version,
+      })),
+      files,
+      verify: installed.verification_plan || [],
+    };
+    validateRecipeManifest(manifest, tempRoot);
+    fs.writeFileSync(path.join(tempRoot, RECIPE_FILE), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+    const members = [RECIPE_FILE, ...RECIPE_FILE_KINDS.filter((kind) => files[kind].length)];
+    const result = spawnSync("tar", [
+      "--zstd", "--create", "--file=-", "--sort=name", "--directory", tempRoot, ...members,
+    ], { stdio: ["ignore", outputFd, "pipe"] });
+    if (result.status !== 0) {
+      const detail = result.error?.message || String(result.stderr || "tar failed").trim();
+      throw new Error(`could not export operational recipe: ${detail}`);
+    }
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 function homeTarget(target) {
   if (typeof target !== "string" || !target.startsWith("~/")) throw new Error("recipe targets must be below the guest home");
   const relative = path.posix.normalize(target.slice(2));
@@ -1157,7 +1242,24 @@ function applyRecipeFiles(manifest, extracted, previous) {
   const owners = metadataFiles(previous);
   const backups = [];
   const created = [];
+  const modeChanges = [];
   const applied = [];
+  let finalized = false;
+  const rollback = () => {
+    if (finalized) return;
+    for (const target of created) fs.rmSync(target, { force: true });
+    for (const change of modeChanges) {
+      try { fs.chmodSync(change.target, change.mode); } catch {}
+    }
+    for (const backup of backups) {
+      if (fs.existsSync(backup.target)) fs.rmSync(backup.target, { force: true });
+      if (fs.existsSync(backup.backup)) fs.renameSync(backup.backup, backup.target);
+    }
+  };
+  const finalize = () => {
+    finalized = true;
+    for (const backup of backups) fs.rmSync(backup.backup, { force: true });
+  };
   try {
     for (const file of desired) {
       const source = path.join(extracted, file.source);
@@ -1166,8 +1268,11 @@ function applyRecipeFiles(manifest, extracted, previous) {
       const existing = fs.existsSync(target) ? fs.lstatSync(target) : null;
       if (existing && !existing.isFile()) throw new Error(`recipe target is not a regular file: ${file.target}`);
       if (existing && sha256File(target) === file.sha256) {
-        if (file.mode !== undefined) fs.chmodSync(target, file.mode);
-        applied.push({ target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
+        if (file.mode !== undefined && (existing.mode & 0o777) !== file.mode) {
+          modeChanges.push({ target, mode: existing.mode & 0o777 });
+          fs.chmodSync(target, file.mode);
+        }
+        applied.push({ source: file.source, target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
         continue;
       }
       const owner = owners.get(file.target);
@@ -1183,16 +1288,11 @@ function applyRecipeFiles(manifest, extracted, previous) {
         backups.push({ target, backup });
       } else created.push(target);
       fs.renameSync(temporary, target);
-      applied.push({ target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
+      applied.push({ source: file.source, target: file.target, kind: file.kind, sha256: file.sha256, mode: file.mode, recipe_id: manifest.id });
     }
-    for (const backup of backups) fs.rmSync(backup.backup, { force: true });
-    return applied;
+    return { files: applied, rollback, finalize };
   } catch (error) {
-    for (const target of created) fs.rmSync(target, { force: true });
-    for (const backup of backups) {
-      if (fs.existsSync(backup.target)) fs.rmSync(backup.target, { force: true });
-      if (fs.existsSync(backup.backup)) fs.renameSync(backup.backup, backup.target);
-    }
+    rollback();
     throw error;
   }
 }
@@ -1212,19 +1312,27 @@ function applyOperationalRecipe(manifest, extracted, mode) {
   if (previous && previous.id !== manifest.id) throw new Error(`recipe ${manifest.id} cannot update installed recipe ${previous.id}`);
   if (mode === "install" && previous && previous.id !== manifest.id) throw new Error(`recipe install would replace installed recipe ${previous.id}`);
   const resolvedDependencies = resolveRecipeDependencies(manifest);
-  const files = applyRecipeFiles(manifest, extracted, previous);
-  const verification = verifyInstalledRecipe(manifest);
-  return {
-    format: "fauxmarchy-installed-recipe",
-    version: 1,
-    id: manifest.id,
-    name: manifest.name,
-    installed_at: new Date().toISOString(),
-    dependencies: resolvedDependencies,
-    files,
-    verification,
-    verification_plan: manifest.verify || [],
-  };
+  const fileTransaction = applyRecipeFiles(manifest, extracted, previous);
+  try {
+    const verification = verifyInstalledRecipe(manifest);
+    return {
+      metadata: {
+        format: "fauxmarchy-installed-recipe",
+        version: 1,
+        id: manifest.id,
+        name: manifest.name,
+        installed_at: new Date().toISOString(),
+        dependencies: resolvedDependencies,
+        files: fileTransaction.files,
+        verification,
+        verification_plan: manifest.verify || [],
+      },
+      fileTransaction,
+    };
+  } catch (error) {
+    fileTransaction.rollback();
+    throw error;
+  }
 }
 
 function functionalVerifyRecipe(inputFd = 0) {
@@ -1262,15 +1370,26 @@ function installRecipe(inputFd = 0, mode = "install") {
     const extracted = path.join(tempRoot, "recipe");
     fs.mkdirSync(extracted, { mode: 0o700 });
     const stage = fs.mkdtempSync(path.join(stateParent(), ".oc-state-stage-"));
+    let fileTransaction = null;
     try {
       copyFd(inputFd, archivePath);
       const manifest = extractRecipeArchive(archivePath, extracted);
       copyStateDirectory(stage);
       applyRecipeToStage(manifest, extracted, stage, mode);
-      const metadata = manifest.version === OPERATIONAL_RECIPE_VERSION ? applyOperationalRecipe(manifest, extracted, mode) : null;
-      if (metadata) fs.writeFileSync(path.join(stage, RECIPE_INSTALL_FILE), JSON.stringify(metadata, null, 2) + "\n", { mode: 0o600 });
+      const operational = manifest.version === OPERATIONAL_RECIPE_VERSION ? applyOperationalRecipe(manifest, extracted, mode) : null;
+      if (operational) {
+        fileTransaction = operational.fileTransaction;
+        fs.writeFileSync(path.join(stage, RECIPE_INSTALL_FILE), JSON.stringify(operational.metadata, null, 2) + "\n", { mode: 0o600 });
+      }
       commitStateDirectory(stage);
+      if (fileTransaction) fileTransaction.finalize();
       return manifest;
+    } catch (error) {
+      if (fileTransaction) {
+        if (error && error.stateInstalled) fileTransaction.finalize();
+        else fileTransaction.rollback();
+      }
+      throw error;
     } finally {
       if (fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
       fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -1351,6 +1470,17 @@ function main() {
         exportRecipe();
         return 0;
       }
+      if (subcommand === "export-directory") {
+        exportOperationalRecipe();
+        return 0;
+      }
+      if (subcommand === "status") {
+        const installed = recipeInstallMetadata();
+        if (flags.json) console.log(JSON.stringify(installed, null, 2));
+        else if (installed) console.error(`installed recipe ${installed.id}`);
+        else console.error("no operational recipe installed");
+        return 0;
+      }
       if (subcommand === "verify") {
         const manifest = verifyRecipeArchive();
         if (flags.json) console.log(JSON.stringify(manifest, null, 2));
@@ -1381,7 +1511,7 @@ function main() {
         }
         return 0;
       }
-      console.error("usage: oc-state recipe init|install|update|export|verify|functional-verify|diff");
+      console.error("usage: oc-state recipe init|install|update|export|export-directory|status|verify|functional-verify|diff");
       return 2;
     }
     default:
@@ -1396,7 +1526,7 @@ module.exports = {
   buildInventory, imageId, ensureBaseline, readBaseline, computeDrift, report,
   record, looksSecret, containsSecret, archiveMembers, exportState, archiveEntries, importState,
   recipeManifest, recipeEntries, validateRecipeManifest, exportRecipe, verifyRecipeArchive,
-  diffRecipe, installRecipe, functionalVerifyRecipe, recipeInstallMetadata,
+  exportOperationalRecipe, diffRecipe, installRecipe, functionalVerifyRecipe, recipeInstallMetadata,
 };
 
 if (require.main === module) {

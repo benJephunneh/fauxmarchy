@@ -34,11 +34,11 @@ function sandbox() {
   return { dir, env, run, stateDir: env.FAUXMARCHY_STATE_DIR };
 }
 
-function operationalArchive() {
+function operationalArchive(content = "portable configuration\n", verifyCommand = "test \"$(cat ~/.config/portable/config.txt)\" = \"portable configuration\"") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recipe-dir-"));
   fs.mkdirSync(path.join(dir, "configuration", "portable"), { recursive: true });
   const payload = path.join(dir, "configuration", "portable", "config.txt");
-  fs.writeFileSync(payload, "portable configuration\n");
+  fs.writeFileSync(payload, content);
   const hash = crypto.createHash("sha256").update(fs.readFileSync(payload)).digest("hex");
   fs.writeFileSync(path.join(dir, "recipe.json"), JSON.stringify({
     format: "fauxmarchy-shareable-recipe",
@@ -52,7 +52,7 @@ function operationalArchive() {
       configuration: [{ source: "configuration/portable/config.txt", target: "~/.config/portable/config.txt", sha256: hash, mode: 0o644 }],
       skills: [], integrations: [], artifacts: [],
     },
-    verify: [{ name: "config", command: "test \"$(cat ~/.config/portable/config.txt)\" = \"portable configuration\"" }],
+    verify: [{ name: "config", command: verifyCommand }],
   }, null, 2));
   return execFileSync("tar", ["--zstd", "--create", "--file=-", "--sort=name", "--directory", dir, "recipe.json", "configuration/portable/config.txt"], {
     env: { ...process.env, PATH: "/usr/bin:/bin" },
@@ -354,6 +354,24 @@ test("state: concurrent journal writers serialize without losing events", async 
   assert.equal(new Set(journal.map((event) => event.key)).size, 12);
 });
 
+test("state: concurrent artifact records keep every blob and journal event", async () => {
+  const s = sandbox();
+  const artifacts = Array.from({ length: 12 }, (_, i) => {
+    const file = path.join(s.dir, `artifact-${i}.txt`);
+    fs.writeFileSync(file, `artifact-${i}\n`);
+    return file;
+  });
+  const results = await Promise.all(artifacts.map((artifact, i) => runConcurrent(s, [
+    "record", "--area", "artifacts", "--key", `worker-${i}`, "--value", "enabled",
+    "--why", "concurrent artifact test", "--artifact", artifact,
+  ])));
+  assert.ok(results.every((result) => result.code === 0), results.map((result) => result.output).join("\n"));
+  const journal = fs.readFileSync(path.join(s.stateDir, "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(journal.length, 12);
+  assert.equal(fs.readdirSync(path.join(s.stateDir, "blobs")).length, 12);
+  assert.equal(fs.readFileSync(path.join(s.stateDir, "state.yaml"), "utf8"), require("../state/oc-state").renderStateYaml(journal));
+});
+
 test("recipe: a directory recipe applies files, verifies functionality, and preserves ownership", () => {
   const archive = operationalArchive();
   const target = sandbox();
@@ -370,6 +388,35 @@ test("recipe: a directory recipe applies files, verifies functionality, and pres
   result = target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
   assert.equal(result.code, 0, result.out);
   assert.equal(fs.readFileSync(path.join(target.dir, ".config", "personal.txt"), "utf8"), "keep me\n");
+});
+
+test("recipe: operational export reconstructs a directory recipe from installed files", () => {
+  const target = sandbox();
+  assert.equal(target.run(["baseline"]).code, 0);
+  assert.equal(target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: operationalArchive() }).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], {
+    env: { ...target.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const names = execFileSync("tar", ["--zstd", "--list", "--file=-"], { input: archive, encoding: "utf8" });
+  assert.match(names, /recipe\.json/);
+  assert.match(names, /configuration\/portable\/config\.txt/);
+  assert.doesNotMatch(names, /journal\.jsonl|recipe-install\.json|\.fauxmarchy/);
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "exported-recipe-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.files.configuration[0].source, "configuration/portable/config.txt");
+});
+
+test("recipe: failed functional verification rolls back files and metadata", () => {
+  const target = sandbox();
+  assert.equal(target.run(["baseline"]).code, 0);
+  assert.equal(target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: operationalArchive() }).code, 0);
+  const before = JSON.parse(fs.readFileSync(path.join(target.stateDir, "recipe-install.json"), "utf8"));
+  const failed = target.run(["recipe", "update"], { env: { PATH: "/usr/bin:/bin" }, input: operationalArchive("changed configuration\n", "false") });
+  assert.notEqual(failed.code, 0);
+  assert.equal(fs.readFileSync(path.join(target.dir, ".config", "portable", "config.txt"), "utf8"), "portable configuration\n");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target.stateDir, "recipe-install.json"), "utf8")), before);
 });
 
 test("recipe: an operational update cannot replace another recipe's owned file", () => {
@@ -397,11 +444,14 @@ test("state: every state-directory replacement boundary recovers safely", () => 
   const source = sandbox();
   assert.equal(source.run(["baseline"]).code, 0);
   const archive = execFileSync(process.execPath, [SCRIPT, "export"], { env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024 });
-  for (const phase of ["prepared", "old-moved", "new-installed"]) {
+  for (const phase of ["prepared", "old-moved-before-marker", "old-moved", "new-installed"]) {
     const target = sandbox();
     assert.equal(target.run(["baseline"]).code, 0, phase);
     const failed = target.run(["import"], { env: { PATH: "/usr/bin:/bin", FAUXMARCHY_TEST_FAIL_COMMIT_PHASE: phase }, input: archive });
     assert.notEqual(failed.code, 0, phase);
+    if (phase === "old-moved-before-marker") {
+      assert.equal(fs.existsSync(target.stateDir), false, "the injected interruption must occur after the rename");
+    }
     const recovered = target.run(["import"], { env: { PATH: "/usr/bin:/bin" }, input: archive });
     assert.equal(recovered.code, 0, `${phase}: ${recovered.out}`);
     assert.equal(fs.existsSync(path.join(target.stateDir, "state.yaml")), true, phase);

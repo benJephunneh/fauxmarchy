@@ -518,18 +518,27 @@ The directory workflow creates a guest from the existing provisioned base when
 needed, then installs and verifies the recipe without a golden-image rebuild:
 
 ```
-./open-computer verify ./recipes/demo                 # directory/archive integrity only
-./open-computer install ./recipes/demo [agent-name]   # create or update, then verify in guest
+./open-computer verify ./recipes/demo                 # integrity only; never creates an agent
+./open-computer install ./recipes/demo [agent-name]   # create or owned update, then verify in guest
 ./open-computer verify ./recipes/demo agent-name      # integrity + installed functionality
+
+./open-computer recipe init agent ./recipes/demo      # export an installed v2 recipe directory
+./open-computer recipe export agent ./recipes/demo    # export/refresh a v2 recipe directory
 ```
 
 For example, a directory contains `recipe.json` plus only the files named by
 its manifest under `configuration/`, `skills/`, `integrations/` and
-`artifacts/`. Credential-shaped manifest values and payloads are rejected.
+`artifacts/`. A cloned repository may retain `.git` and ordinary repository
+metadata; those files are ignored and never packaged. Credential-shaped
+manifest values and payloads are rejected.
 Updates own only the files recorded in `recipe-install.json`; an existing
-personal file or a different recipe's file is never overwritten.
+personal file or a different recipe's file is never overwritten. An existing
+same-name agent without the requested recipe identity is not updated implicitly.
+Functional verification failure rolls file changes back before the install is
+reported as failed.
 
-The original archive lifecycle remains available for explicit shareable state:
+The original v1 archive lifecycle remains available for explicit shareable state
+when the destination ends in `.tar.zst`:
 
 ```
 ./open-computer recipe init agent shared.recipe.tar.zst

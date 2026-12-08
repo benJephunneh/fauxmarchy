@@ -1,12 +1,15 @@
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import { VM_USER } from '../config.js';
 import { agentExists, agentKeyPath, readAgentJson } from '../registry.js';
 import { isJsonMode, jsonErr, jsonOk, info } from '../output.js';
 import { setSshKey, sshOpts, waitForSsh } from '../ssh.js';
-import { readDirectoryRecipe, verifyRecipeArchive } from '../recipe-format.js';
+import { packRecipeDirectory, readDirectoryRecipe, verifyRecipeArchive, type RecipeManifest } from '../recipe-format.js';
 import { installDirectory } from './install.js';
+import { syncStateTool } from './control.js';
 
 function prepare(name: string): ReturnType<typeof readAgentJson> {
   if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
@@ -34,6 +37,65 @@ function exportRemote(agent: ReturnType<typeof readAgentJson>, outputPath: strin
   }
 }
 
+function remoteRecipeStatus(agent: ReturnType<typeof readAgentJson>): { id: string; name?: string } | null {
+  const result = spawnSync('ssh', sshArgs(agent, 'oc-state recipe status --json'), {
+    stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+  });
+  if ((result.status ?? 1) !== 0) jsonErr(`Could not inspect the installed recipe in '${agent.name}'.`);
+  const output = String(result.stdout || '').trim();
+  if (!output || output === 'null') return null;
+  try {
+    const status = JSON.parse(output);
+    if (!status || typeof status.id !== 'string') jsonErr(`Installed recipe status in '${agent.name}' is invalid.`);
+    return status;
+  } catch {
+    jsonErr(`Installed recipe status in '${agent.name}' did not return JSON.`);
+  }
+}
+
+function requireRecipeOwner(agent: ReturnType<typeof readAgentJson>, manifest: RecipeManifest): void {
+  if (manifest.version !== 2) return;
+  const installed = remoteRecipeStatus(agent);
+  if (!installed) jsonErr(`Agent '${agent.name}' has no installed operational recipe; refusing an implicit update. Choose a fresh name or install explicitly into a fresh agent.`);
+  if (installed.id !== manifest.id) jsonErr(`Agent '${agent.name}' belongs to recipe '${installed.id}', not '${manifest.id}'; refusing to overwrite an unrelated agent.`);
+}
+
+function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean): void {
+  if (fs.existsSync(destination)) {
+    if (!fs.lstatSync(destination).isDirectory()) jsonErr(`Recipe destination is not a directory: ${destination}`);
+    if (fs.readdirSync(destination).length) {
+      if (refuseExisting) jsonErr(`Refusing to overwrite non-empty recipe directory '${destination}'.`);
+      jsonErr(`Recipe directory '${destination}' is not empty.`);
+    }
+  } else {
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+  }
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fauxmarchy-recipe-export-'));
+  const archive = path.join(tempRoot, 'recipe.tar.zst');
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(archive, 'wx', 0o600);
+    const result = spawnSync('ssh', sshArgs(agent, 'oc-state recipe export-directory'), {
+      stdio: ['ignore', fd, 'inherit'],
+    });
+    if ((result.status ?? 1) !== 0) jsonErr(`Could not export an operational recipe from '${agent.name}'.`);
+    fs.closeSync(fd);
+    fd = undefined;
+    const manifest = verifyRecipeArchive(archive);
+    if (manifest.version !== 2) jsonErr(`Agent '${agent.name}' exported a legacy recipe; an operational directory recipe is required.`);
+    const extract = spawnSync('tar', [
+      '--zstd', '--extract', '--file', archive, '--directory', destination,
+      '--no-same-owner', '--no-same-permissions', '--no-overwrite-dir',
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (extract.status !== 0) jsonErr(`Could not materialise the operational recipe directory: ${String(extract.stderr || 'tar failed').trim()}`);
+    readDirectoryRecipe(destination);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 function importRemote(agent: ReturnType<typeof readAgentJson>, command: 'install' | 'update', recipePath: string): { status: number; output: string } {
   if (!fs.existsSync(recipePath) || !fs.lstatSync(recipePath).isFile()) jsonErr(`Recipe archive not found: ${recipePath}`);
   const input = fs.openSync(recipePath, 'r');
@@ -47,25 +109,52 @@ function importRemote(agent: ReturnType<typeof readAgentJson>, command: 'install
   }
 }
 
+function localRecipeArchive(file: string): { path: string; manifest: RecipeManifest; cleanup: () => void } {
+  if (!(fs.existsSync(file) && fs.lstatSync(file).isDirectory())) {
+    return { path: file, manifest: verifyRecipeArchive(file), cleanup: () => {} };
+  }
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fauxmarchy-recipe-input-'));
+  const archive = path.join(tempRoot, 'recipe.tar.zst');
+  try {
+    const manifest = packRecipeDirectory(file, archive);
+    return { path: archive, manifest, cleanup: () => fs.rmSync(tempRoot, { recursive: true, force: true }) };
+  } catch (error) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export function registerRecipeCommand(program: Command): void {
   const recipe = program.command('recipe').description('Shareable agent recipe operations (separate from private state archives)');
 
-  recipe.command('init <name> <file>')
-    .description('Create a new shareable recipe archive from the agent’s explicitly opted-in entries')
-    .action((name: string, file: string) => {
-      if (isJsonMode()) jsonErr('recipe init creates a binary archive and cannot use --json');
+  recipe.command('init <name> <destination>')
+    .description('Initialize an operational recipe directory from the installed recipe')
+    .action((name: string, destination: string) => {
+      if (isJsonMode()) jsonErr('recipe init creates a directory and cannot use --json');
       const agent = prepare(name);
-      const status = exportRemote(agent, file, true);
-      if (status !== 0) jsonErr(`Could not initialize recipe from '${name}'.`);
-      info(`Initialized shareable recipe '${file}'.`);
+      if (destination.endsWith('.tar.zst')) {
+        const status = exportRemote(agent, destination, true);
+        if (status !== 0) jsonErr(`Could not initialize recipe from '${name}'.`);
+        info(`Initialized legacy shareable recipe '${destination}'.`);
+        return;
+      }
+      if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
+      exportOperationalDirectory(agent, destination, true);
+      info(`Initialized operational recipe directory '${destination}'.`);
     });
 
-  recipe.command('export <name> [file]')
-    .description('Export explicitly shareable entries and their content-addressed artifacts')
-    .action((name: string, file?: string) => {
+  recipe.command('export <name> [destination]')
+    .description('Export an operational recipe directory, or a legacy v1 archive when a .tar.zst path is used')
+    .action((name: string, destination?: string) => {
       if (isJsonMode()) jsonErr('recipe export is a binary stream and cannot use --json');
       const agent = prepare(name);
-      const status = exportRemote(agent, file);
+      if (destination && !destination.endsWith('.tar.zst')) {
+        if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
+        exportOperationalDirectory(agent, destination, false);
+        info(`Exported operational recipe directory '${destination}'.`);
+        return;
+      }
+      const status = exportRemote(agent, destination);
       if (status !== 0) jsonErr(`Could not export recipe from '${name}'.`);
     });
 
@@ -75,11 +164,18 @@ export function registerRecipeCommand(program: Command): void {
         ? 'Install a recipe into a fresh or baseline-only agent'
         : 'Update an agent from a recipe while preserving personal state')
       .action((name: string, file: string) => {
+        let manifest: RecipeManifest;
+        try { manifest = fs.existsSync(file) && fs.lstatSync(file).isDirectory() ? readDirectoryRecipe(file) : verifyRecipeArchive(file); }
+        catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
         if (fs.existsSync(file) && fs.lstatSync(file).isDirectory()) {
           try { installDirectory(file, name, {}); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
           return;
         }
         const agent = prepare(name);
+        if (manifest!.version === 2) {
+          syncStateTool(name);
+          requireRecipeOwner(agent, manifest!);
+        }
         const result = importRemote(agent, command, file);
         if (result.status !== 0) jsonErr(`Could not ${command} recipe into '${name}': ${result.output.trim()}`);
         if (isJsonMode()) jsonOk({ name, recipe: command === 'install' ? 'installed' : 'updated' });
@@ -109,8 +205,9 @@ export function registerRecipeCommand(program: Command): void {
     .description('Compare a recipe with the agent’s installed shareable state')
     .action((name: string, file: string) => {
       const agent = prepare(name);
-      try { verifyRecipeArchive(file); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
-      const input = fs.openSync(file, 'r');
+      let local: { path: string; manifest: RecipeManifest; cleanup: () => void };
+      try { local = localRecipeArchive(file); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+      const input = fs.openSync(local!.path, 'r');
       try {
         const result = spawnSync('ssh', sshArgs(agent, `oc-state recipe diff${isJsonMode() ? ' --json' : ''}`), {
           stdio: [input, 'pipe', 'pipe'], encoding: 'utf8',
@@ -122,6 +219,7 @@ export function registerRecipeCommand(program: Command): void {
         } else if (output) info(output);
       } finally {
         fs.closeSync(input);
+        local!.cleanup();
       }
     });
 }
