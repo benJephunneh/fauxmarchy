@@ -60,12 +60,21 @@ function requireRecipeOwner(agent: ReturnType<typeof readAgentJson>, manifest: R
   if (installed.id !== manifest.id) jsonErr(`Agent '${agent.name}' belongs to recipe '${installed.id}', not '${manifest.id}'; refusing to overwrite an unrelated agent.`);
 }
 
-function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean): void {
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
+  let existing: RecipeManifest | undefined;
   if (fs.existsSync(destination)) {
     if (!fs.lstatSync(destination).isDirectory()) jsonErr(`Recipe destination is not a directory: ${destination}`);
     if (fs.readdirSync(destination).length) {
       if (refuseExisting) jsonErr(`Refusing to overwrite non-empty recipe directory '${destination}'.`);
-      jsonErr(`Recipe directory '${destination}' is not empty.`);
+      try {
+        existing = readDirectoryRecipe(destination);
+      } catch (error) {
+        jsonErr(`Recipe directory '${destination}' cannot be refreshed: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   } else {
     fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
@@ -76,7 +85,8 @@ function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, des
   let fd: number | undefined;
   try {
     fd = fs.openSync(archive, 'wx', 0o600);
-    const result = spawnSync('ssh', sshArgs(agent, 'oc-state recipe export-directory'), {
+    const command = `oc-state recipe export-directory${draftName ? ` --name ${shellQuote(draftName)}` : ''}`;
+    const result = spawnSync('ssh', sshArgs(agent, command), {
       stdio: ['ignore', fd, 'inherit'],
     });
     if ((result.status ?? 1) !== 0) jsonErr(`Could not export an operational recipe from '${agent.name}'.`);
@@ -84,11 +94,24 @@ function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, des
     fd = undefined;
     const manifest = verifyRecipeArchive(archive);
     if (manifest.version !== 2) jsonErr(`Agent '${agent.name}' exported a legacy recipe; an operational directory recipe is required.`);
+    const materialized = path.join(tempRoot, 'recipe');
+    fs.mkdirSync(materialized, { mode: 0o700 });
     const extract = spawnSync('tar', [
-      '--zstd', '--extract', '--file', archive, '--directory', destination,
+      '--zstd', '--extract', '--file', archive, '--directory', materialized,
       '--no-same-owner', '--no-same-permissions', '--no-overwrite-dir',
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     if (extract.status !== 0) jsonErr(`Could not materialise the operational recipe directory: ${String(extract.stderr || 'tar failed').trim()}`);
+    const next = readDirectoryRecipe(materialized);
+    if (existing && existing.id !== next.id) {
+      jsonErr(`Recipe directory '${destination}' belongs to '${existing.id}', not '${next.id}'; refusing to overwrite an unrelated recipe.`);
+    }
+    if (existing) {
+      for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
+        for (const file of existing.files?.[kind] ?? []) fs.rmSync(path.join(destination, file.source), { force: true });
+      }
+      for (const hash of existing.artifacts) fs.rmSync(path.join(destination, 'blobs', hash), { force: true });
+    }
+    fs.cpSync(materialized, destination, { recursive: true, force: true });
     readDirectoryRecipe(destination);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -139,7 +162,7 @@ export function registerRecipeCommand(program: Command): void {
         return;
       }
       if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
-      exportOperationalDirectory(agent, destination, true);
+      exportOperationalDirectory(agent, destination, true, name);
       info(`Initialized operational recipe directory '${destination}'.`);
     });
 

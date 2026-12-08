@@ -37,7 +37,9 @@ export default function (pi: ExtensionAPI) {
       "command that fails when the state is wrong (e.g. 'codex login status | grep -q Logged'). " +
       "Never record passwords, tokens or keys: name the credential instead and it is re-obtained by logging " +
       "in on restore. For a plugin or file that must travel as bytes, pass its path as `artifact`. " +
-      "Set `shareable` only for entries safe to publish in a recipe; it is false by default.",
+      "Set `shareable` only for entries safe to publish in a recipe; it is false by default. " +
+      "For package-manager provenance and deliberate operational selection, use the guest commands " +
+      "`oc-state software record-install` and `oc-state recipe select-software` after the install.",
     parameters: Type.Object({
       area: Type.String({
         description: "Which part of the machine: mail, model, plugins, desktop, packages, network…",
@@ -80,7 +82,7 @@ export default function (pi: ExtensionAPI) {
     label: "Check State",
     description:
       "Report what has changed on this machine since it was created that nobody has recorded: packages, " +
-      "enabled services, and files under ~/.config. Use it before finishing a task that changed the system, " +
+      "package-manager software, home-local executables, enabled services, and files under ~/.config. Use it before finishing a task that changed the system, " +
       "and after a user asks what would be lost if the machine were rebuilt. A short list is normal; " +
       "each item is either recorded with record_state or reverted.",
     parameters: Type.Object({

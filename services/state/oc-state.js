@@ -43,6 +43,7 @@ const RECIPE_VERSION = 1;
 const OPERATIONAL_RECIPE_VERSION = 2;
 const RECIPE_FILE = "recipe.json";
 const RECIPE_INSTALL_FILE = "recipe-install.json";
+const RECIPE_DRAFT_FILE = "recipe-draft.json";
 const RECIPE_FILE_KINDS = ["configuration", "skills", "integrations", "artifacts"];
 const IMPORT_LOCK = ".oc-state-import.lock";
 const TRANSACTION_PREFIX = ".oc-state-transaction-";
@@ -74,6 +75,122 @@ function run(cmd, args) {
 
 function lines(text) {
   return text.split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+function jsonOutput(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function parsePacmanInventory(text) {
+  return lines(text).flatMap((line) => {
+    const fields = line.split(/\s+/);
+    if (fields.length < 2 || !/^[A-Za-z0-9@+_.:-]+$/.test(fields[0])) return [];
+    return [{
+      manager: "pacman",
+      name: fields[0],
+      version: fields.slice(1).join(" "),
+      scope: "system",
+      source: "pacman",
+      verification: `pacman -Q ${fields[0]}`,
+      reconstructable: true,
+    }];
+  });
+}
+
+function parseFlatpakInventory(text, scope) {
+  return lines(text).flatMap((line) => {
+    const fields = line.split("\t");
+    if (fields.length < 1 || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(fields[0])) return [];
+    const [name, version = "unknown", origin = "unknown"] = fields;
+    return [{
+      manager: "flatpak",
+      name,
+      version: version || "unknown",
+      scope,
+      source: origin || "unknown",
+      verification: `flatpak info ${name}`,
+      reconstructable: Boolean(origin && origin !== "unknown"),
+    }];
+  });
+}
+
+function parseNpmInventory(text, scope = "home") {
+  const parsed = jsonOutput(text);
+  if (!parsed || !parsed.dependencies || typeof parsed.dependencies !== "object") return [];
+  return Object.entries(parsed.dependencies).flatMap(([name, value]) => {
+    const version = value && typeof value === "object" ? value.version : null;
+    if (typeof version !== "string" || !version) return [];
+    return [{
+      manager: "npm",
+      name,
+      version,
+      scope,
+      source: "npm-registry",
+      verification: `npm list --global --depth=0 ${name}`,
+      reconstructable: true,
+    }];
+  });
+}
+
+function npmGlobalScope() {
+  const root = run("npm", ["root", "--global"]).trim();
+  return root && !root.startsWith(`${os.homedir()}${path.sep}`) ? "system" : "home";
+}
+
+function discoverHomeExecutables(home = os.homedir()) {
+  const roots = [".local/bin", ".cargo/bin", ".npm-global/bin", ".local/share/mise/shims"];
+  const found = [];
+  for (const relative of roots) {
+    const root = path.join(home, relative);
+    let entries;
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const target = path.join("~", relative, entry.name).replaceAll(path.sep, "/");
+      found.push({
+        manager: "home",
+        name: target,
+        version: null,
+        scope: "home",
+        source: target,
+        verification: `test -x ${target}`,
+        reconstructable: false,
+        reason: "a home-local executable was discovered without a portable source or installer",
+      });
+    }
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function discoverSoftware(opts = {}) {
+  const pacmanText = opts.pacman ?? run("pacman", ["-Q"]);
+  const pacman = Array.isArray(opts.software)
+    ? opts.software.filter((item) => item && typeof item === "object")
+    : parsePacmanInventory(pacmanText);
+  const flatpak = opts.flatpak !== undefined
+    ? parseFlatpakInventory(opts.flatpak, "user")
+    : [
+      ...parseFlatpakInventory(run("flatpak", ["--user", "list", "--columns=application,version,origin"]), "user"),
+      ...parseFlatpakInventory(run("flatpak", ["--system", "list", "--columns=application,version,origin"]), "system"),
+    ];
+  const npm = opts.npm !== undefined
+    ? parseNpmInventory(opts.npm)
+    : parseNpmInventory(run("npm", ["list", "--global", "--depth=0", "--json"]), npmGlobalScope());
+  const local = opts.homeExecutables !== undefined ? opts.homeExecutables : discoverHomeExecutables();
+  const byIdentity = new Map();
+  for (const item of [...pacman, ...flatpak, ...npm, ...local]) {
+    const identity = `${item.manager}:${item.name}:${item.scope || "unknown"}`;
+    byIdentity.set(identity, item);
+  }
+  return [...byIdentity.values()].sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
+}
+
+function softwareIdentity(item) {
+  return `${item.manager}:${item.name}:${item.scope || "unknown"}`;
+}
+
+function softwareKey(manager, name) {
+  return `${manager}:${name.replaceAll("/", "-")}:${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 }
 
 // ─── the journal ────────────────────────────────────────────────────────────
@@ -253,7 +370,7 @@ function walkConfig(dir, rel, acc, depth) {
   }
 }
 
-/** packages, enabled units, and the hashes of what lives in ~/.config. */
+/** packages, enabled units, config hashes, and discoverable guest software. */
 function buildInventory(opts = {}) {
   const packages = lines(opts.packages ?? run("pacman", ["-Qqe"])).sort();
   const units = lines(
@@ -272,6 +389,7 @@ function buildInventory(opts = {}) {
     taken_at: new Date().toISOString(),
     image: imageId(),
     packages,
+    software: discoverSoftware(opts),
     units,
     config: sorted,
   };
@@ -366,15 +484,46 @@ function computeDrift(baseline, now) {
   }
   for (const key of Object.keys(baseCfg)) if (!(key in nowCfg)) removedConfig.push(key);
 
+  const softwareBaselineAvailable = Array.isArray(baseline.software);
+  const legacyPacmanBaseline = softwareBaselineAvailable ? [] : (baseline.packages || []).map((name) => ({
+    manager: "pacman", name, version: null, scope: "system", source: "pacman", reconstructable: true,
+  }));
+  const baseSoftware = new Map([...(baseline.software || []), ...legacyPacmanBaseline].map((item) => [softwareIdentity(item), item]));
+  // Older baselines contain the explicit pacman set from `pacman -Qqe`, while
+  // the richer inventory records every installed package from `pacman -Q`.
+  // Compare like with like during that migration so dependencies from the base
+  // image are not misreported as newly developed capabilities.
+  const comparableSoftware = softwareBaselineAvailable
+    ? (now.software || [])
+    : (now.software || []).filter((item) => item.manager !== "pacman" || nowPkgs.has(item.name));
+  const nowSoftware = new Map(comparableSoftware.map((item) => [softwareIdentity(item), item]));
+  const addedSoftware = [];
+  const removedSoftware = [];
+  const changedSoftware = [];
+  for (const [identity, item] of nowSoftware) {
+    if (!baseSoftware.has(identity)) addedSoftware.push(item);
+    else if (softwareBaselineAvailable && JSON.stringify(baseSoftware.get(identity)) !== JSON.stringify(item)) changedSoftware.push(item);
+  }
+  for (const [identity, item] of baseSoftware) if (!nowSoftware.has(identity)) removedSoftware.push(item);
+  const sortSoftware = (items) => items.sort((a, b) => softwareIdentity(a).localeCompare(softwareIdentity(b)));
+  sortSoftware(addedSoftware);
+  sortSoftware(removedSoftware);
+  sortSoftware(changedSoftware);
+
   const total =
     addedPackages.length + removedPackages.length +
     addedUnits.length + removedUnits.length +
-    addedConfig.length + removedConfig.length + changedConfig.length;
+    addedConfig.length + removedConfig.length + changedConfig.length +
+    addedSoftware.filter((item) => item.manager !== "pacman").length +
+    removedSoftware.filter((item) => item.manager !== "pacman").length +
+    changedSoftware.length;
 
   return {
     count: total,
     clean: total === 0,
+    software_baseline: softwareBaselineAvailable,
     packages: { added: addedPackages, removed: removedPackages },
+    software: { added: addedSoftware, removed: removedSoftware, changed: changedSoftware },
     units: { added: addedUnits, removed: removedUnits },
     config: { added: addedConfig.sort(), removed: removedConfig.sort(), changed: changedConfig.sort() },
   };
@@ -385,6 +534,11 @@ function report(drift, declared) {
   const out = [`${drift.count} change(s) since the baseline, not recorded in the manifest:`];
   if (drift.packages.added.length) out.push(`  packages added:   ${drift.packages.added.join(", ")}`);
   if (drift.packages.removed.length) out.push(`  packages removed: ${drift.packages.removed.join(", ")}`);
+  const addedSoftware = drift.software.added.filter((item) => item.manager !== "pacman");
+  const removedSoftware = drift.software.removed.filter((item) => item.manager !== "pacman");
+  if (addedSoftware.length) out.push(`  software added:   ${addedSoftware.map((item) => `${softwareIdentity(item)}@${item.version || "unknown"}`).join(", ")}`);
+  if (removedSoftware.length) out.push(`  software removed: ${removedSoftware.map((item) => softwareIdentity(item)).join(", ")}`);
+  if (drift.software.changed.length) out.push(`  software changed: ${drift.software.changed.map((item) => `${softwareIdentity(item)}@${item.version || "unknown"}`).join(", ")}`);
   if (drift.units.added.length) out.push(`  units enabled:    ${drift.units.added.join(", ")}`);
   if (drift.units.removed.length) out.push(`  units disabled:   ${drift.units.removed.join(", ")}`);
   for (const kind of ["added", "changed", "removed"]) {
@@ -399,7 +553,7 @@ function report(drift, declared) {
 
 // ─── record ─────────────────────────────────────────────────────────────────
 
-function record({ area, key, value, why, verify, artifact, writer = "agent", shareable = false, recipe_id = null }) {
+function record({ area, key, value, why, verify, artifact, writer = "agent", shareable = false, recipe_id = null, kind = "record" }) {
   if (!area || !key) throw new Error("record needs an area and a key");
   const secret = looksSecret(key, value);
   if (secret) {
@@ -428,6 +582,7 @@ function record({ area, key, value, why, verify, artifact, writer = "agent", sha
     return appendUnlocked({
       ts: new Date().toISOString(),
       writer,
+      ...(kind === "remove" ? { kind: "remove" } : {}),
       area,
       key,
       value: value === undefined ? null : value,
@@ -435,7 +590,7 @@ function record({ area, key, value, why, verify, artifact, writer = "agent", sha
       verify: verify || null,
       artifact: stored,
       shareable: shareable === true,
-      recipe_id: shareable === true ? recipe_id || null : null,
+      recipe_id: shareable === true ? recipe_id || (readRecipeDraft()?.id || "default") : null,
     });
   });
 }
@@ -451,6 +606,7 @@ function record({ area, key, value, why, verify, artifact, writer = "agent", sha
 function archiveMembers() {
   const members = ARCHIVE_REQUIRED.filter((name) => fs.existsSync(path.join(STATE_DIR, name)));
   if (fs.existsSync(path.join(STATE_DIR, RECIPE_INSTALL_FILE))) members.push(RECIPE_INSTALL_FILE);
+  if (fs.existsSync(path.join(STATE_DIR, RECIPE_DRAFT_FILE))) members.push(RECIPE_DRAFT_FILE);
   if (fs.existsSync(BLOBS)) members.push("blobs");
   const missing = ARCHIVE_REQUIRED.filter((name) => !members.includes(name));
   if (missing.length) {
@@ -514,7 +670,7 @@ function archiveEntries(archivePath) {
 }
 
 function isAllowedArchiveEntry(entry) {
-  return ARCHIVE_REQUIRED.includes(entry) || entry === RECIPE_INSTALL_FILE || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
+  return ARCHIVE_REQUIRED.includes(entry) || entry === RECIPE_INSTALL_FILE || entry === RECIPE_DRAFT_FILE || entry === "blobs" || entry === "blobs/" || /^blobs\/[0-9a-f]{64}$/.test(entry);
 }
 
 function readStrictJournal(file) {
@@ -565,6 +721,7 @@ function validateStateFiles(dir) {
 function validateExtractedState(dir) {
   const allowed = new Set(ARCHIVE_REQUIRED);
   allowed.add(RECIPE_INSTALL_FILE);
+  allowed.add(RECIPE_DRAFT_FILE);
   const names = fs.readdirSync(dir);
   for (const name of names) {
     if (name === "blobs") {
@@ -597,7 +754,7 @@ function importTargetIsFresh() {
     throw new Error("refusing to replace a state manifest that contains recorded changes");
   }
   const entries = fs.readdirSync(STATE_DIR);
-  const allowed = new Set([...ARCHIVE_REQUIRED, RECIPE_INSTALL_FILE, "blobs"]);
+  const allowed = new Set([...ARCHIVE_REQUIRED, RECIPE_INSTALL_FILE, RECIPE_DRAFT_FILE, "blobs"]);
   for (const entry of entries) {
     if (!allowed.has(entry)) throw new Error(`refusing to replace unexpected state entry: ${entry}`);
     if (entry === "blobs") {
@@ -798,12 +955,54 @@ function importState(inputFd = 0) {
 // entries reference. Journal history, baseline inventory, timestamps, writers,
 // and all unmarked personal state stay out of the export.
 
+function readRecipeDraft() {
+  const file = path.join(STATE_DIR, RECIPE_DRAFT_FILE);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const draft = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (draft && typeof draft.id === "string" && typeof draft.name === "string") return draft;
+  } catch {}
+  throw new Error("recipe draft metadata is not valid JSON");
+}
+
+function deterministicRecipeId() {
+  return `agent.${crypto.createHash("sha256").update(`${os.hostname()}:${os.homedir()}`).digest("hex").slice(0, 20)}`;
+}
+
 function recipeIdentity() {
-  return process.env.FAUXMARCHY_RECIPE_ID || "default";
+  if (process.env.FAUXMARCHY_RECIPE_ID) return process.env.FAUXMARCHY_RECIPE_ID;
+  const installed = recipeInstallMetadata();
+  if (installed?.id) return installed.id;
+  return readRecipeDraft()?.id || "default";
 }
 
 function recipeName() {
-  return process.env.FAUXMARCHY_RECIPE_NAME || "shareable-agent-recipe";
+  if (process.env.FAUXMARCHY_RECIPE_NAME) return process.env.FAUXMARCHY_RECIPE_NAME;
+  const installed = recipeInstallMetadata();
+  if (installed?.name) return installed.name;
+  return readRecipeDraft()?.name || "shareable-agent-recipe";
+}
+
+function ensureRecipeDraft(name = null) {
+  const current = readRecipeDraft();
+  if (current) {
+    if (name && current.name !== name) {
+      if (current.name !== "shareable-agent-recipe") throw new Error(`recipe draft already belongs to '${current.name}'; choose a new agent recipe name`);
+      current.name = name;
+      fs.writeFileSync(path.join(STATE_DIR, RECIPE_DRAFT_FILE), JSON.stringify(current, null, 2) + "\n", { mode: 0o600 });
+    }
+    return current;
+  }
+  const draft = {
+    format: "fauxmarchy-recipe-draft",
+    version: 1,
+    id: process.env.FAUXMARCHY_RECIPE_ID || deterministicRecipeId(),
+    name: process.env.FAUXMARCHY_RECIPE_NAME || name || "shareable-agent-recipe",
+    created_at: new Date().toISOString(),
+  };
+  ensureDir(STATE_DIR);
+  fs.writeFileSync(path.join(STATE_DIR, RECIPE_DRAFT_FILE), JSON.stringify(draft, null, 2) + "\n", { mode: 0o600 });
+  return draft;
 }
 
 function recipeEntry(entry, area, key) {
@@ -828,6 +1027,77 @@ function recipeEntries(events = readJournal()) {
     }
   }
   return entries;
+}
+
+function belongsToRecipe(entry, id) {
+  return entry && entry.shareable === true && (
+    entry.recipe_id === id ||
+    entry.recipe_id === null ||
+    (id !== "default" && entry.recipe_id === "default")
+  );
+}
+
+function selectedRecipeEntries(events = readJournal(), id = recipeIdentity()) {
+  return recipeEntries(events).filter((entry) => {
+    const current = currentState(events)[entry.area]?.[entry.key];
+    return current && belongsToRecipe(current, id);
+  });
+}
+
+function recipeFileSelections(events = readJournal(), id = recipeIdentity()) {
+  const state = currentState(events);
+  return Object.values(state.recipe_files || {})
+    .filter((entry) => belongsToRecipe(entry, id))
+    .map((entry) => entry.value)
+    .filter((file) => file && typeof file === "object");
+}
+
+function recipeDiscovery(manifestId = recipeIdentity(), providedInventory = null) {
+  const baseline = readBaseline();
+  const inventory = providedInventory || buildInventory();
+  const drift = baseline ? computeDrift(baseline, inventory) : null;
+  const selected = new Set(
+    Object.values(currentState().software || {})
+      .filter((entry) => belongsToRecipe(entry, manifestId))
+      .map((entry) => {
+        const value = entry.value || {};
+        return `${value.manager}:${value.name}:${value.scope || "unknown"}`;
+      }),
+  );
+  const changedSoftware = drift
+    ? [...(drift.software.added || []), ...(drift.software.changed || [])]
+    : inventory.software || [];
+  const unknownLegacySoftware = drift?.software_baseline === false
+    ? (inventory.software || []).filter((item) => item.manager !== "pacman")
+    : [];
+  const candidates = new Map([...changedSoftware, ...unknownLegacySoftware].map((item) => [softwareIdentity(item), item]));
+  const discovered = [...candidates.values()].filter((item) => !selected.has(softwareIdentity(item)));
+  const unresolved = discovered.map((item) => ({
+    kind: "software",
+    identity: softwareIdentity(item),
+    version: item.version,
+    scope: item.scope,
+    source: item.source,
+    reconstructable: item.reconstructable !== false,
+    reason: item.reconstructable === false
+      ? item.reason || "no supported reconstruction mechanism was discovered"
+      : "discovered capability is not selected for sharing",
+  }));
+  if (drift) {
+    for (const item of drift.software.removed || []) unresolved.push({
+      kind: "software",
+      identity: softwareIdentity(item),
+      reason: "software was removed since the baseline; exports never perform destructive package removal",
+    });
+    const selectedFiles = new Set(recipeFileSelections(readJournal(), manifestId).map((file) => file.target));
+    for (const target of [...(drift.config.added || []), ...(drift.config.changed || [])]) {
+      if (!selectedFiles.has(target)) unresolved.push({ kind: "file", identity: target, reason: "configuration drift was discovered but not deliberately selected for sharing" });
+    }
+  }
+  for (const entry of selectedRecipeEntries(readJournal(), manifestId)) {
+    if (!entry.verify) unresolved.push({ kind: "entry", identity: `${entry.area}.${entry.key}`, reason: "selected capability has no verification method" });
+  }
+  return { inventory, drift, discovered, unresolved };
 }
 
 function recipeManifest(events = readJournal()) {
@@ -895,9 +1165,15 @@ function validateRecipeManifest(manifest, directory = null) {
   if (manifest.version === OPERATIONAL_RECIPE_VERSION) {
     if (!Array.isArray(manifest.dependencies)) throw new Error("operational recipe dependencies must be an array");
     for (const dependency of manifest.dependencies) {
-      if (!dependency || dependency.manager !== "pacman" || typeof dependency.name !== "string" || !/^[A-Za-z0-9@+_.-]+$/.test(dependency.name) || typeof dependency.version !== "string" || !/^[A-Za-z0-9@+_.:-]+$/.test(dependency.version)) {
-        throw new Error("operational recipe dependencies must contain exact pacman name/version pairs");
+      const validName = dependency?.manager === "npm"
+        ? typeof dependency.name === "string" && /^@?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/.test(dependency.name)
+        : typeof dependency?.name === "string" && /^[A-Za-z0-9@+_.-]+$/.test(dependency.name);
+      if (!dependency || !["pacman", "flatpak", "npm"].includes(dependency.manager) || !validName || typeof dependency.version !== "string" || !/^[A-Za-z0-9@+_.:-]+$/.test(dependency.version)) {
+        throw new Error("operational recipe dependencies must contain exact pacman, flatpak, or npm name/version pairs");
       }
+      if (dependency.scope !== undefined && !["system", "user", "home"].includes(dependency.scope)) throw new Error(`operational recipe dependency ${dependency.name} has an invalid scope`);
+      if (dependency.source !== undefined && (typeof dependency.source !== "string" || !/^[A-Za-z0-9_.:@+/-]{1,200}$/.test(dependency.source))) throw new Error(`operational recipe dependency ${dependency.name} has an invalid source`);
+      if (dependency.verify !== undefined && (typeof dependency.verify !== "string" || containsSecret(dependency.verify, "verify"))) throw new Error(`operational recipe dependency ${dependency.name} has an invalid verification command`);
     }
     if (!manifest.files || typeof manifest.files !== "object") throw new Error("operational recipe files are missing");
     for (const kind of RECIPE_FILE_KINDS) {
@@ -926,6 +1202,11 @@ function validateRecipeManifest(manifest, directory = null) {
         if (!check || typeof check.name !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(check.name) || typeof check.command !== "string" || !check.command.trim() || check.command.length > 1000) throw new Error("operational recipe contains an invalid verification command");
         if (check.timeout_ms !== undefined && (!Number.isInteger(check.timeout_ms) || check.timeout_ms < 1 || check.timeout_ms > 120000)) throw new Error(`operational recipe verification ${check.name} has an invalid timeout`);
         if (containsSecret(check.command, "command")) throw new Error(`operational recipe verification ${check.name} contains credential-shaped data`);
+      }
+    }
+    for (const field of ["discovered", "unresolved"]) {
+      if (manifest[field] !== undefined && (!Array.isArray(manifest[field]) || containsSecret(manifest[field], field))) {
+        throw new Error(`operational recipe ${field} must be a non-secret array`);
       }
     }
     if (containsSecret({ id: manifest.id, name: manifest.name, dependencies: manifest.dependencies, files: manifest.files, verify: manifest.verify })) {
@@ -1131,60 +1412,141 @@ function recipeInstallMetadata() {
 
 function exportOperationalRecipe(outputFd = 1) {
   const installed = recipeInstallMetadata();
-  if (!installed) throw new Error("no operational recipe is installed");
-  if (!Array.isArray(installed.files)) throw new Error("installed recipe does not contain exportable files");
+  if (!installed) ensureRecipeDraft(process.env.FAUXMARCHY_RECIPE_NAME || null);
+  const identity = installed?.id || recipeIdentity();
+  const name = installed?.name || recipeName();
+  const selectedEntries = selectedRecipeEntries(readJournal(), identity)
+    .filter((entry) => entry.area !== "recipe_files");
+  const state = currentState();
+  const selectedSoftware = Object.values(state.software || {})
+    .filter((entry) => belongsToRecipe(entry, identity))
+    .map((entry) => entry.value)
+    .filter((value) => value && typeof value === "object");
+  const dependencyValues = [];
+  const unresolved = [];
+  for (const item of selectedSoftware) {
+    if (!["pacman", "flatpak", "npm"].includes(item.manager) || item.reconstructable === false || !item.version) {
+      unresolved.push({
+        kind: "software",
+        identity: softwareIdentity(item),
+        reason: item.reason || `selected software uses unsupported reconstruction manager ${item.manager}`,
+      });
+      continue;
+    }
+    dependencyValues.push({
+      manager: item.manager,
+      name: item.name,
+      version: item.version,
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.verification ? { verify: item.verification } : {}),
+    });
+  }
+  for (const item of (installed?.dependencies || [])) {
+    if (!item || !item.manager || !item.name || !(item.version || item.resolved_version)) continue;
+    dependencyValues.push({
+      manager: item.manager,
+      name: item.name,
+      version: item.version || item.resolved_version,
+      ...(item.scope ? { scope: item.scope } : {}),
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.verify ? { verify: item.verify } : {}),
+    });
+  }
+  const dependencyIdentities = new Set();
+  const dependencies = dependencyValues.filter((item) => {
+    const identityValue = `${item.manager}:${item.name}:${item.scope || "unknown"}`;
+    if (dependencyIdentities.has(identityValue)) return false;
+    dependencyIdentities.add(identityValue);
+    return true;
+  }).sort((a, b) => `${a.manager}:${a.name}`.localeCompare(`${b.manager}:${b.name}`));
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-operational-recipe-export-"));
   try {
     const files = { configuration: [], skills: [], integrations: [], artifacts: [] };
     const sources = new Set();
-    for (const file of installed.files) {
+    const recordedFiles = recipeFileSelections(readJournal(), identity);
+    const filesToExport = recordedFiles.length ? recordedFiles : (installed?.files || []);
+    for (const file of filesToExport) {
       if (!file || !RECIPE_FILE_KINDS.includes(file.kind)) {
-        throw new Error("installed recipe contains a file without an exportable kind");
+        unresolved.push({ kind: "file", identity: String(file?.target || "unknown"), reason: "selected file has no supported recipe category" });
+        continue;
       }
-      const fallbackSource = typeof file.source === "string"
-        ? file.source
-        : `${file.kind}/${String(file.target || "").replace(/^~\//, "")}`;
+      const fallbackSource = typeof file.source === "string" ? file.source : `${file.kind}/${String(file.target || "").replace(/^~\//, "")}`;
       const source = path.posix.normalize(fallbackSource);
       if (source !== fallbackSource || !source.startsWith(`${file.kind}/`) || source.includes("..") || sources.has(source)) {
-        throw new Error(`installed recipe contains an unsafe or duplicate source: ${fallbackSource}`);
+        unresolved.push({ kind: "file", identity: String(file.target || fallbackSource), reason: "selected file has an unsafe or duplicate recipe source" });
+        continue;
       }
       const target = homeTarget(file.target);
       if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink()) {
-        throw new Error(`installed recipe file is missing or not a regular file: ${file.target}`);
+        unresolved.push({ kind: "file", identity: file.target, reason: "selected file is missing or not a regular file" });
+        continue;
       }
-      if (sha256File(target) !== file.sha256) throw new Error(`installed recipe file changed since installation: ${file.target}`);
+      const digest = sha256File(target);
       const destination = path.join(tempRoot, source);
       ensureDir(path.dirname(destination));
       fs.copyFileSync(target, destination);
       const exported = {
         source,
         target: file.target,
-        sha256: file.sha256,
+        sha256: digest,
         ...(file.mode === undefined ? {} : { mode: file.mode }),
       };
       files[file.kind].push(exported);
       sources.add(source);
     }
 
+    const artifacts = [...new Set(selectedEntries.map((entry) => entry.artifact).filter(Boolean).map((artifact) => {
+      const match = /^blob:sha256:([0-9a-f]{64})$/.exec(artifact);
+      if (!match) throw new Error(`shareable entry contains an invalid artifact reference: ${artifact}`);
+      return match[1];
+    }))].sort();
+    if (artifacts.length) ensureDir(path.join(tempRoot, "blobs"));
+    for (const hash of artifacts) {
+      const source = path.join(BLOBS, hash);
+      if (!fs.existsSync(source) || !fs.lstatSync(source).isFile() || sha256File(source) !== hash) throw new Error(`cannot export shareable artifact ${hash}`);
+      fs.copyFileSync(source, path.join(tempRoot, "blobs", hash));
+    }
+
+    const verificationPlan = [];
+    const verificationNames = new Set();
+    for (const entry of selectedEntries) {
+      if (!entry.verify || verificationNames.has(`${entry.area}.${entry.key}`)) continue;
+      verificationNames.add(`${entry.area}.${entry.key}`);
+      verificationPlan.push({ name: `${entry.area}.${entry.key}`, command: entry.verify });
+    }
+    for (const dependency of dependencies) {
+      const name = `software.${dependency.manager}.${dependency.name.replace(/[^A-Za-z0-9_.:-]/g, "-")}`;
+      if (dependency.verify && !verificationNames.has(name)) {
+        verificationNames.add(name);
+        verificationPlan.push({ name, command: dependency.verify });
+      }
+    }
+    for (const kind of RECIPE_FILE_KINDS) for (const file of files[kind]) {
+      const name = `file.${kind}.${file.source.replace(/[^A-Za-z0-9_.:-]/g, "-")}`.slice(0, 120);
+      verificationPlan.push({ name, command: `test -f ${portableHomeTarget(file.target)} && test "$(sha256sum ${portableHomeTarget(file.target)} | awk '{print $1}')" = ${shellQuote(file.sha256)}` });
+    }
+    const discovery = recipeDiscovery(identity);
+    unresolved.push(...discovery.unresolved.filter((item) => !unresolved.some((existing) => JSON.stringify(existing) === JSON.stringify(item))));
+
     const manifest = {
       format: RECIPE_FORMAT,
       version: OPERATIONAL_RECIPE_VERSION,
-      id: installed.id,
-      name: installed.name,
-      entries: [],
-      artifacts: [],
-      dependencies: (installed.dependencies || []).map((dependency) => ({
-        manager: dependency.manager,
-        name: dependency.name,
-        version: dependency.version || dependency.resolved_version,
-      })),
+      id: identity,
+      name,
+      entries: selectedEntries,
+      artifacts,
+      dependencies,
       files,
-      verify: installed.verification_plan || [],
+      verify: verificationPlan,
+      discovered: discovery.discovered,
+      unresolved,
     };
     validateRecipeManifest(manifest, tempRoot);
     fs.writeFileSync(path.join(tempRoot, RECIPE_FILE), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     const members = [RECIPE_FILE, ...RECIPE_FILE_KINDS.filter((kind) => files[kind].length)];
+    if (artifacts.length) members.push("blobs");
     const result = spawnSync("tar", [
       "--zstd", "--create", "--file=-", "--sort=name", "--directory", tempRoot, ...members,
     ], { stdio: ["ignore", outputFd, "pipe"] });
@@ -1195,6 +1557,15 @@ function exportOperationalRecipe(outputFd = 1) {
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+}
+
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+function portableHomeTarget(target) {
+  const relative = String(target).replace(/^~\//, "").replace(/["\\$`]/g, "\\$&");
+  return `"$HOME/${relative}"`;
 }
 
 function homeTarget(target) {
@@ -1217,17 +1588,189 @@ function packageVersion(name) {
   }
 }
 
+function packageInfo(name) {
+  const output = run("pacman", ["-Qi", name]);
+  const fields = {};
+  for (const line of output.split("\n")) {
+    const match = /^([^:]+):\s*(.*)$/.exec(line);
+    if (match) fields[match[1].trim()] = match[2].trim();
+  }
+  return {
+    version: packageVersion(name),
+    source: fields.Repository && fields.Repository !== "None" ? fields.Repository : "pacman",
+  };
+}
+
+function inventorySoftware(manager, name, scope = null) {
+  const item = discoverSoftware().find((candidate) => candidate.manager === manager && candidate.name === name && (!scope || candidate.scope === scope)) || null;
+  if (item && manager === "pacman") {
+    const info = packageInfo(name);
+    return { ...item, version: info.version || item.version, source: info.source || item.source };
+  }
+  return item;
+}
+
+function softwareVerification(item) {
+  if (item.verification) return item.verification;
+  if (item.manager === "pacman") return `pacman -Q ${item.name}`;
+  if (item.manager === "flatpak") return `flatpak info ${item.name}`;
+  if (item.manager === "npm") return `npm list --global --depth=0 ${item.name}`;
+  if (item.manager === "home") return `test -x ${item.name}`;
+  return null;
+}
+
+function softwareValue(item, extra = {}) {
+  return {
+    manager: item.manager,
+    name: item.name,
+    version: item.version,
+    scope: item.scope || "unknown",
+    source: item.source || item.manager,
+    verification: softwareVerification(item),
+    reconstructable: item.reconstructable !== false,
+    ...extra,
+  };
+}
+
+function recordSoftwareInstall(flags) {
+  if (!flags.manager || !flags.name) throw new Error("software record-install needs --manager and --name");
+  const installed = inventorySoftware(flags.manager, flags.name, flags.scope || null);
+  if (!installed) throw new Error(`software is not installed: ${flags.manager}:${flags.name}`);
+  const item = softwareValue(installed, {
+    ...(flags.source ? { source: flags.source } : {}),
+    ...(flags.scope ? { scope: flags.scope } : {}),
+  });
+  if (flags.version && item.version !== flags.version) throw new Error(`installed ${flags.manager}:${flags.name} is ${item.version || "unknown"}, not ${flags.version}`);
+  const verify = flags.verify || item.verification;
+  return record({
+    area: "software",
+    key: softwareKey(item.manager, item.name),
+    value: item,
+    why: flags.why,
+    verify,
+    writer: flags.writer || "agent",
+    shareable: flags.shareable === true,
+    recipe_id: flags.recipe_id || null,
+  });
+}
+
+function recordSoftwareRemoval(flags) {
+  if (!flags.manager || !flags.name) throw new Error("software record-remove needs --manager and --name");
+  if (inventorySoftware(flags.manager, flags.name, flags.scope || null)) throw new Error(`software is still installed: ${flags.manager}:${flags.name}`);
+  const previous = currentState().software?.[softwareKey(flags.manager, flags.name)]?.value || {
+    manager: flags.manager,
+    name: flags.name,
+    version: flags.version || null,
+    scope: flags.scope || "unknown",
+    source: flags.source || flags.manager,
+  };
+  return record({
+    area: "software",
+    key: softwareKey(flags.manager, flags.name),
+    value: { ...previous, removed: true },
+    why: flags.why,
+    verify: flags.verify || `! command -v ${flags.name}`,
+    writer: flags.writer || "agent",
+    shareable: false,
+    kind: "remove",
+  });
+}
+
+function rejectPrivateRecipeTarget(target) {
+  const relative = target.replace(/^~\//, "");
+  if (/(^|\/)(auth|credentials?|secrets?|tokens?|keyring|private|\.env)(\.|\/|$)/i.test(relative) || /(^|\/)id_ed25519(?:\.pub)?$/.test(relative)) {
+    throw new Error(`refusing to select a private or credential path for sharing: ${target}`);
+  }
+}
+
+function normalizeRecipeTargetInput(target) {
+  if (target.startsWith("~/")) return target;
+  const home = path.resolve(os.homedir());
+  const resolved = path.resolve(target);
+  if (resolved === home || !resolved.startsWith(`${home}${path.sep}`)) throw new Error("recipe file targets must be below the guest home");
+  return `~/${path.relative(home, resolved).split(path.sep).join("/")}`;
+}
+
+function selectRecipeFile(flags) {
+  if (!RECIPE_FILE_KINDS.includes(flags.kind)) throw new Error(`recipe select-file needs --kind ${RECIPE_FILE_KINDS.join("|")}`);
+  if (!flags.target) throw new Error("recipe select-file needs --target");
+  const targetSpec = normalizeRecipeTargetInput(flags.target);
+  rejectPrivateRecipeTarget(targetSpec);
+  const target = homeTarget(targetSpec);
+  if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink()) throw new Error(`recipe file is not a regular file: ${targetSpec}`);
+  const relative = targetSpec.replace(/^~\//, "");
+  const source = flags.source || `${flags.kind}/${relative}`;
+  const normalized = path.posix.normalize(source);
+  if (normalized !== source || !source.startsWith(`${flags.kind}/`) || source.includes("..")) throw new Error(`recipe file source is unsafe: ${source}`);
+  const stat = fs.statSync(target);
+  const value = {
+    kind: flags.kind,
+    source,
+    target: targetSpec,
+    sha256: sha256File(target),
+    mode: stat.mode & 0o777,
+  };
+  const recipe = ensureRecipeDraft();
+  const key = `file-${flags.kind}-${crypto.createHash("sha256").update(targetSpec).digest("hex").slice(0, 24)}`;
+  return record({
+    area: "recipe_files",
+    key,
+    value,
+    why: flags.why,
+    verify: flags.verify || `test -f ${portableHomeTarget(targetSpec)} && test "$(sha256sum ${portableHomeTarget(targetSpec)} | awk '{print $1}')" = ${shellQuote(value.sha256)}`,
+    writer: flags.writer || "agent",
+    shareable: true,
+    recipe_id: recipe.id,
+  });
+}
+
 function resolveRecipeDependencies(manifest) {
   const resolved = [];
   for (const dependency of manifest.dependencies || []) {
-    const installed = packageVersion(dependency.name);
-    if (installed !== dependency.version) {
-      const result = spawnSync("sudo", ["pacman", "-S", "--needed", "--noconfirm", `${dependency.name}=${dependency.version}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
-      if (result.status !== 0) throw new Error(`could not install ${dependency.name}=${dependency.version}: ${String(result.stderr || result.stdout || "pacman failed").trim()}`);
+    let actual = null;
+    const scope = dependency.scope || (dependency.manager === "pacman" ? "system" : "home");
+    if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
+    else if (dependency.manager === "flatpak") {
+      const result = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+      if (result.status === 0) actual = String(result.stdout || "").trim() || "unknown";
+    } else if (dependency.manager === "npm") {
+      const result = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+      const parsed = jsonOutput(String(result.stdout || ""));
+      actual = parsed?.dependencies?.[dependency.name]?.version || null;
     }
-    const actual = packageVersion(dependency.name);
+    if (actual !== dependency.version) {
+      let args;
+      let command;
+      if (dependency.manager === "pacman") {
+        if (dependency.source === "aur") throw new Error(`cannot reconstruct AUR dependency ${dependency.name} automatically; export its source or install it manually`);
+        command = "sudo";
+        args = ["pacman", "-S", "--needed", "--noconfirm", `${dependency.name}=${dependency.version}`];
+      } else if (dependency.manager === "flatpak") {
+        command = scope === "system" ? "sudo" : "flatpak";
+        args = scope === "system"
+          ? ["flatpak", "install", "--system", "--noninteractive", dependency.source || "flathub", dependency.name]
+          : ["install", "--user", "--noninteractive", dependency.source || "flathub", dependency.name];
+      } else if (dependency.manager === "npm") {
+        command = scope === "system" ? "sudo" : "npm";
+        args = scope === "system"
+          ? ["npm", "install", "--global", "--no-audit", "--no-fund", `${dependency.name}@${dependency.version}`]
+          : ["install", "--global", "--no-audit", "--no-fund", `${dependency.name}@${dependency.version}`];
+      } else {
+        throw new Error(`unsupported dependency manager ${dependency.manager}`);
+      }
+      const result = spawnSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+      if (result.status !== 0) throw new Error(`could not install ${dependency.manager} dependency ${dependency.name}=${dependency.version}: ${String(result.stderr || result.stdout || "install failed").trim()}`);
+      if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
+      else if (dependency.manager === "npm") {
+        const check = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        actual = jsonOutput(String(check.stdout || ""))?.dependencies?.[dependency.name]?.version || null;
+      } else {
+        const check = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        actual = check.status === 0 ? String(check.stdout || "").trim() : null;
+      }
+    }
     if (actual !== dependency.version) throw new Error(`dependency ${dependency.name} resolved to ${actual || "missing"}, expected ${dependency.version}`);
-    resolved.push({ ...dependency, resolved_version: actual });
+    resolved.push({ ...dependency, scope, resolved_version: actual });
   }
   return resolved;
 }
@@ -1352,7 +1895,15 @@ function functionalVerifyRecipe(inputFd = 0) {
       if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || sha256File(target) !== file.sha256) throw new Error(`installed ${kind} file is missing or changed: ${file.target}`);
     }
     for (const dependency of manifest.dependencies || []) {
-      const actual = packageVersion(dependency.name);
+      let actual = null;
+      if (dependency.manager === "pacman") actual = packageVersion(dependency.name);
+      else if (dependency.manager === "npm") {
+        const check = spawnSync("npm", ["list", "--global", "--depth=0", dependency.name, "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        actual = jsonOutput(String(check.stdout || ""))?.dependencies?.[dependency.name]?.version || null;
+      } else if (dependency.manager === "flatpak") {
+        const check = spawnSync("flatpak", ["info", "--show-version", dependency.name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+        actual = check.status === 0 ? String(check.stdout || "").trim() : null;
+      }
       const recorded = (installed.dependencies || []).find((item) => item.name === dependency.name);
       if (actual !== dependency.version || !recorded || recorded.resolved_version !== dependency.version) throw new Error(`installed dependency ${dependency.name} is not at the resolved recipe version`);
     }
@@ -1433,8 +1984,9 @@ function main() {
       // always yields "0 changes", which is exactly the drift it was asked about.
       const baseline = readBaseline() || ensureBaseline(false).baseline;
       const stale = baseline.image !== imageId();
-      const drift = computeDrift(baseline, buildInventory());
-      if (flags.json) console.log(JSON.stringify({ drift, stale, baseline_image: baseline.image, image: imageId(), declared: currentState() }, null, 2));
+      const inventory = buildInventory();
+      const drift = computeDrift(baseline, inventory);
+      if (flags.json) console.log(JSON.stringify({ drift, stale, baseline_image: baseline.image, image: imageId(), declared: currentState(), inventory, recipe: recipeDiscovery(undefined, inventory) }, null, 2));
       else if (stale) {
         console.log(
           `baseline describes ${baseline.image}, this machine is ${imageId()}.\n` +
@@ -1443,6 +1995,29 @@ function main() {
         );
       } else console.log(report(drift, currentState()));
       return 0;
+    }
+    case "software": {
+      const subcommand = positionals[0];
+      if (subcommand === "list" || subcommand === "discover") {
+        const inventory = buildInventory();
+        const discovery = recipeDiscovery(undefined, inventory);
+        const result = { software: inventory.software, discovered: discovery.discovered, unresolved: discovery.unresolved };
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        else for (const item of inventory.software) console.log(`${softwareIdentity(item)}@${item.version || "unknown"} (${item.source || "unknown"})`);
+        return 0;
+      }
+      if (subcommand === "record-install") {
+        const event = recordSoftwareInstall(flags);
+        console.log(`recorded ${event.area}.${event.key} — ${STATE_YAML}`);
+        return 0;
+      }
+      if (subcommand === "record-remove") {
+        const event = recordSoftwareRemoval(flags);
+        console.log(`recorded removal of ${event.area}.${event.key} — ${STATE_YAML}`);
+        return 0;
+      }
+      console.error("usage: oc-state software list|discover|record-install|record-remove [--flags]");
+      return 2;
     }
     case "baseline": {
       const { captured, stale } = ensureBaseline(Boolean(flags.force));
@@ -1471,7 +2046,27 @@ function main() {
         return 0;
       }
       if (subcommand === "export-directory") {
+        if (!recipeInstallMetadata()) ensureRecipeDraft(flags.name || null);
         exportOperationalRecipe();
+        return 0;
+      }
+      if (subcommand === "discover") {
+        const result = recipeDiscovery();
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        else {
+          console.log(`${result.discovered.length} discovered capability(s) are not selected for sharing.`);
+          for (const item of result.unresolved) console.log(`  ${item.identity || item.kind}: ${item.reason}`);
+        }
+        return 0;
+      }
+      if (subcommand === "select-software") {
+        const event = recordSoftwareInstall({ ...flags, shareable: true, recipe_id: ensureRecipeDraft().id });
+        console.log(`selected ${event.area}.${event.key} for recipe ${event.recipe_id}`);
+        return 0;
+      }
+      if (subcommand === "select-file") {
+        const event = selectRecipeFile(flags);
+        console.log(`selected ${event.value.target} for recipe ${event.recipe_id}`);
         return 0;
       }
       if (subcommand === "status") {
@@ -1511,11 +2106,11 @@ function main() {
         }
         return 0;
       }
-      console.error("usage: oc-state recipe init|install|update|export|export-directory|status|verify|functional-verify|diff");
+      console.error("usage: oc-state recipe init|install|update|export|export-directory|discover|select-software|select-file|status|verify|functional-verify|diff");
       return 2;
     }
     default:
-      console.error("usage: oc-state record|check|baseline|show|export|import|recipe [--flags]");
+      console.error("usage: oc-state record|check|baseline|show|software|export|import|recipe [--flags]");
       return 2;
   }
 }
@@ -1523,10 +2118,11 @@ function main() {
 module.exports = {
   STATE_DIR, JOURNAL, STATE_YAML, BASELINE, BLOBS,
   append, readJournal, currentState, renderStateYaml, materialise,
-  buildInventory, imageId, ensureBaseline, readBaseline, computeDrift, report,
+  buildInventory, discoverSoftware, imageId, ensureBaseline, readBaseline, computeDrift, report,
   record, looksSecret, containsSecret, archiveMembers, exportState, archiveEntries, importState,
   recipeManifest, recipeEntries, validateRecipeManifest, exportRecipe, verifyRecipeArchive,
   exportOperationalRecipe, diffRecipe, installRecipe, functionalVerifyRecipe, recipeInstallMetadata,
+  ensureRecipeDraft, recipeDiscovery, recordSoftwareInstall, recordSoftwareRemoval,
 };
 
 if (require.main === module) {

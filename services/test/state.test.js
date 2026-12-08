@@ -204,6 +204,134 @@ test("state: runtime files do not count as drift", () => {
   assert.match(s.run(["check"]).out, /no drift/);
 });
 
+test("state: inventory discovers package-manager and home-volume software with provenance", () => {
+  const { buildInventory, computeDrift } = require("../state/oc-state");
+  const homeTool = { manager: "home", name: "~/.local/bin/custom-tool", version: null, scope: "home", source: "~/.local/bin/custom-tool", verification: "test -x ~/.local/bin/custom-tool", reconstructable: false };
+  const baseline = buildInventory({ packages: "", units: "", pacman: "base 1.0-1\n", flatpak: "", npm: "{}", homeExecutables: [] });
+  const now = buildInventory({ packages: "base\nextra", units: "", pacman: "base 1.0-1\nextra 2.0-1\n", flatpak: "org.example.App\t5\tflathub", npm: '{"dependencies":{"demo":{"version":"3.0.0"}}}', homeExecutables: [homeTool] });
+  assert.ok(now.software.some((item) => item.manager === "pacman" && item.name === "extra" && item.version === "2.0-1"));
+  assert.ok(now.software.some((item) => item.manager === "flatpak" && item.source === "flathub" && item.scope === "user"));
+  assert.ok(now.software.some((item) => item.manager === "npm" && item.scope === "home"));
+  assert.ok(now.software.some((item) => item.manager === "home" && item.reconstructable === false));
+  const drift = computeDrift(baseline, now);
+  assert.ok(drift.software.added.some((item) => item.name === "extra"));
+  assert.ok(drift.software.added.some((item) => item.manager === "home"));
+  const legacyBaseline = { packages: ["base"], units: [], config: {}, image: "test-image" };
+  const legacyNow = buildInventory({
+    packages: "base\nextra", units: "", pacman: "base 1.0-1\nextra 2.0-1\ntransitive 9.0-1\n",
+    flatpak: "", npm: "{}", homeExecutables: [],
+  });
+  const legacyDrift = computeDrift(legacyBaseline, legacyNow);
+  assert.deepEqual(legacyDrift.software.added.filter((item) => item.manager === "pacman").map((item) => item.name), ["extra"]);
+});
+
+test("recipe: legacy shareable journal entries survive first operational draft export", () => {
+  const source = sandbox();
+  assert.equal(source.run(["baseline"]).code, 0);
+  assert.equal(source.run(["record", "--area", "desktop", "--key", "theme", "--value", "matte", "--why", "the shared desktop uses the matte theme", "--shareable"]).code, 0);
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory", "--name", "legacy-developed"], {
+    env: { ...source.env, PATH: "/usr/bin:/bin" }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-legacy-export-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.equal(manifest.name, "legacy-developed");
+  assert.equal(manifest.entries[0].key, "theme");
+});
+
+test("recipe: an ordinary agent exports selected software and files with discovery evidence", () => {
+  const source = sandbox();
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-tools-"));
+  const marker = path.join(fakeBin, "installed");
+  fs.writeFileSync(path.join(fakeBin, "pacman"), `#!/bin/sh
+if [ "$1" = "-Qqe" ]; then
+  [ -f "$FAKE_PACMAN_STATE" ] && printf 'demo\\nextra\\n'
+  exit 0
+fi
+if [ "$1" = "-Q" ] && [ -z "$2" ]; then
+  [ -f "$FAKE_PACMAN_STATE" ] && printf 'demo 1.2-1\\nextra 3.4-1\\n'
+  exit 0
+fi
+if [ "$1" = "-Q" ]; then
+  [ -f "$FAKE_PACMAN_STATE" ] || exit 0
+  [ "$2" = "demo" ] && printf 'demo 1.2-1\\n'
+  [ "$2" = "extra" ] && printf 'extra 3.4-1\\n'
+  exit 0
+fi
+if [ "$1" = "-Qi" ]; then
+  printf 'Name            : %s\\nVersion         : %s\\nRepository      : core\\n' "$2" "$([ "$2" = demo ] && echo 1.2-1 || echo 3.4-1)"
+  exit 0
+fi
+if [ "$1" = "-S" ]; then exit 0; fi
+exit 0
+`);
+  fs.writeFileSync(path.join(fakeBin, "sudo"), "#!/bin/sh\nshift 0\nexec \"$@\"\n");
+  fs.writeFileSync(path.join(fakeBin, "npm"), "#!/bin/sh\nprintf '{}'\n");
+  for (const file of ["pacman", "sudo", "npm"]) fs.chmodSync(path.join(fakeBin, file), 0o755);
+  const env = { PATH: `${fakeBin}:/usr/bin:/bin`, FAKE_PACMAN_STATE: marker };
+
+  assert.equal(source.run(["baseline"], { env }).code, 0);
+  fs.writeFileSync(marker, "installed\n");
+  fs.mkdirSync(path.join(source.dir, ".agents", "skills", "demo"), { recursive: true });
+  fs.writeFileSync(path.join(source.dir, ".agents", "skills", "demo", "SKILL.md"), "# demo skill\n");
+  fs.mkdirSync(path.join(source.dir, ".config", "portable"), { recursive: true });
+  fs.writeFileSync(path.join(source.dir, ".config", "portable", "config.toml"), "enabled = true\n");
+  fs.mkdirSync(path.join(source.dir, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(source.dir, ".codex", "auth.json"), "synthetic-secret\n");
+
+  let result = source.run(["recipe", "select-software", "--manager", "pacman", "--name", "demo", "--why", "the selected tool is required by the shared agent workflow"], { env });
+  assert.equal(result.code, 0, result.out);
+  result = source.run(["recipe", "select-file", "--kind", "skills", "--target", "~/.agents/skills/demo/SKILL.md", "--why", "the shared agent needs this reusable skill"], { env });
+  assert.equal(result.code, 0, result.out);
+  result = source.run(["recipe", "select-file", "--kind", "configuration", "--target", "~/.config/portable/config.toml", "--why", "the shared agent uses this setting"], { env });
+  assert.equal(result.code, 0, result.out);
+  result = source.run(["recipe", "select-file", "--kind", "configuration", "--target", "~/.codex/auth.json", "--why", "must never share credentials"], { env });
+  assert.notEqual(result.code, 0);
+  assert.match(result.out, /private or credential/);
+
+  const archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory", "--name", "Developed agent"], {
+    env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024,
+  });
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-exported-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.name, "Developed agent");
+  assert.equal(manifest.dependencies[0].name, "demo");
+  assert.equal(manifest.dependencies[0].version, "1.2-1");
+  assert.equal(manifest.dependencies[0].source, "core");
+  assert.ok(manifest.files.skills.some((file) => file.target === "~/.agents/skills/demo/SKILL.md"));
+  assert.ok(manifest.files.configuration.some((file) => file.target === "~/.config/portable/config.toml"));
+  assert.ok(manifest.discovered.some((item) => item.name === "extra"));
+  assert.doesNotMatch(JSON.stringify(manifest), /synthetic-secret|auth\.json/);
+
+  fs.rmSync(marker);
+  result = source.run(["software", "record-remove", "--manager", "pacman", "--name", "demo", "--why", "the experimental tool was removed from this agent"], { env });
+  assert.equal(result.code, 0, result.out);
+  assert.match(fs.readFileSync(path.join(source.stateDir, "journal.jsonl"), "utf8"), /\"kind\":\"remove\"/);
+  fs.writeFileSync(marker, "installed\n");
+
+  const target = sandbox();
+  assert.equal(target.run(["baseline"], { env }).code, 0);
+  result = target.run(["recipe", "install"], { env, input: archive });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.readFileSync(path.join(target.dir, ".config", "portable", "config.toml"), "utf8"), "enabled = true\n");
+  assert.equal(fs.readFileSync(path.join(target.dir, ".agents", "skills", "demo", "SKILL.md"), "utf8"), "# demo skill\n");
+  fs.writeFileSync(path.join(target.dir, "personal.txt"), "keep me\n");
+
+  fs.writeFileSync(path.join(source.dir, ".config", "portable", "config.toml"), "enabled = false\n");
+  result = source.run(["recipe", "select-file", "--kind", "configuration", "--target", "~/.config/portable/config.toml", "--why", "the shared setting was deliberately revised"], { env });
+  assert.equal(result.code, 0, result.out);
+  const updated = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], {
+    env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024,
+  });
+  result = target.run(["recipe", "update"], { env, input: updated });
+  assert.equal(result.code, 0, result.out);
+  assert.equal(fs.readFileSync(path.join(target.dir, ".config", "portable", "config.toml"), "utf8"), "enabled = false\n");
+  assert.equal(fs.readFileSync(path.join(target.dir, "personal.txt"), "utf8"), "keep me\n");
+  assert.equal(fs.existsSync(path.join(target.dir, ".codex", "auth.json")), false);
+});
+
 test("state: export/import carries the manifest and blobs, but not recorded changes over", () => {
   const source = sandbox();
   assert.equal(source.run(["baseline"]).code, 0);

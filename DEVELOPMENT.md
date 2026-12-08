@@ -485,6 +485,8 @@ exists today.
 - `state.yaml` — the materialised view, generated for a human to read.
 - `baseline.json` — packages, enabled units, and hashes of `~/.config` as they
   were when this machine was born.
+- `recipe-draft.json` — a persistent, non-secret recipe identity for an agent
+  that is being developed before it has been installed from a recipe.
 - `blobs/<sha256>` — anything that must travel as bytes, addressed by content.
 - `recipe-install.json` — the distinct installed recipe id, resolved dependency
   versions, owned files and the last functional verification result.
@@ -501,6 +503,11 @@ Rules the tool enforces rather than suggests:
   agent reports nothing even though the image installs hundreds of packages. A
   different image id (a bake changed the system) retakes the baseline and
   journals why, instead of reporting the whole image as unrecorded.
+- **Software discovery is broader than the old package-name list.** The
+  inventory records pacman versions and repositories, user/system Flatpaks,
+  global npm packages, and executable files under common home-local bin roots.
+  `oc-state check --json` reports additions, removals and version changes. A
+  discovered capability is evidence, not permission to share it.
 - **Recording is two writers, one journal**: the agent through the `record_state`
   MCP tool, the service through `POST /api/v1/state` (mail, model, plugin
   toggles come from the UI, and the service is the only one that knows).
@@ -525,6 +532,30 @@ needed, then installs and verifies the recipe without a golden-image rebuild:
 ./open-computer recipe init agent ./recipes/demo      # export an installed v2 recipe directory
 ./open-computer recipe export agent ./recipes/demo    # export/refresh a v2 recipe directory
 ```
+
+An agent that was created without a recipe can be made shareable later. After
+installing software or changing the agent, inspect `oc-state check --json`, then
+select only what should travel:
+
+```
+oc-state recipe discover --json
+oc-state recipe select-software --manager pacman --name ripgrep \
+  --why "the shared agent uses ripgrep for repository search"
+oc-state recipe select-file --kind skills --target '~/.agents/skills/reviewer/SKILL.md' \
+  --why "the reviewer skill is part of the shared workflow"
+oc-state recipe select-file --kind configuration --target '~/.config/agent/preferences.toml' \
+  --why "these preferences are safe defaults for every copy"
+```
+
+The first operational export creates a persistent recipe identity when the
+agent has no installed recipe. `recipe init` names that draft from the agent
+name. The resulting `recipe.json` contains selected dependencies and files,
+plus `discovered` and `unresolved` arrays. Those arrays make an unselected or
+unsupported capability visible rather than silently dropping it. A home-local
+binary without a source or installer is therefore reported for manual
+reconstruction, while a selected file is still copied by digest into the
+recipe. `recipe select-file` refuses credential-shaped paths such as harness
+auth files and key material.
 
 For example, a directory contains `recipe.json` plus only the files named by
 its manifest under `configuration/`, `skills/`, `integrations/` and

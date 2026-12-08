@@ -38,6 +38,7 @@ and an agent can read:
   state.yaml           materialised view, regenerated, never hand-edited
   blobs/<sha256>       content-addressed payloads
   baseline.json        inventory captured at agent creation
+  recipe-draft.json    persistent identity for a recipe developed after creation
 ```
 
 ```jsonl
@@ -99,6 +100,11 @@ now      = the same inventory
 declared = what the manifest claims
 drift    = now − baseline − declared
 ```
+
+The inventory also discovers full pacman versions and repositories, user/system
+Flatpaks, global npm packages, and executable files in common home-local bin
+directories. Discovery is evidence only. It does not opt a capability into a
+shareable recipe, and unsupported reconstruction is reported explicitly.
 
 Baseline is what stops the detector crying wolf about everything provisioning
 installed. Anything left in `drift` was changed by someone and written down by
@@ -185,6 +191,16 @@ Recipe lifecycle commands are:
 ./open-computer recipe verify shared.recipe.tar.zst
 ./open-computer recipe diff agent shared.recipe.tar.zst
 ```
+
+An ordinary agent can become the source of an operational recipe after it has
+been developed. `oc-state recipe discover --json` shows what changed and what
+is not selected. Use `oc-state recipe select-software` for a verified package
+manager installation and `oc-state recipe select-file` for a configuration,
+skill, integration, or deliberately chosen artifact. Export then combines
+those selections with exact dependency versions, file digests and guest-side
+verification commands. The manifest retains `discovered` and `unresolved`
+reports so unsupported home-local software, removed packages, unselected drift,
+and missing verification methods are not silently omitted.
 
 `install` accepts a fresh or baseline-only agent and is idempotent for the same
 recipe. `update` changes only entries owned by that recipe; unmarked personal

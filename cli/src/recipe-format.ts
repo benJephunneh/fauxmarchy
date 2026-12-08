@@ -23,9 +23,12 @@ export interface RecipeFile {
 }
 
 export interface RecipeDependency {
-  manager: 'pacman';
+  manager: 'pacman' | 'flatpak' | 'npm';
   name: string;
   version: string;
+  scope?: 'system' | 'user' | 'home';
+  source?: string;
+  verify?: string;
 }
 
 export interface RecipeCheck {
@@ -46,6 +49,8 @@ export interface RecipeManifest {
   dependencies?: RecipeDependency[];
   files?: Record<RecipeFileKind, RecipeFile[]>;
   verify?: RecipeCheck[];
+  discovered?: unknown[];
+  unresolved?: unknown[];
 }
 
 const FORMAT = 'fauxmarchy-shareable-recipe';
@@ -162,7 +167,12 @@ export function validateRecipeManifest(manifest: unknown, directory?: string): R
     for (const raw of value.dependencies) {
       if (!raw || typeof raw !== 'object') throw new Error('recipe dependencies must be objects');
       const dep = raw as Partial<RecipeDependency>;
-      if (dep.manager !== 'pacman' || typeof dep.name !== 'string' || !/^[A-Za-z0-9@+_.-]+$/.test(dep.name) || typeof dep.version !== 'string' || !/^[A-Za-z0-9@+_.:-]+$/.test(dep.version)) throw new Error('recipe dependencies must use exact pacman name and version pairs');
+      if (dep.manager !== 'pacman' && dep.manager !== 'flatpak' && dep.manager !== 'npm') throw new Error('recipe dependencies use a supported package manager');
+      const namePattern = dep.manager === 'npm' ? /^@?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/ : /^[A-Za-z0-9@+_.-]+$/;
+      if (typeof dep.name !== 'string' || !namePattern.test(dep.name) || typeof dep.version !== 'string' || !/^[A-Za-z0-9@+_.:-]+$/.test(dep.version)) throw new Error('recipe dependencies must contain exact name/version pairs');
+      if (dep.scope !== undefined && dep.scope !== 'system' && dep.scope !== 'user' && dep.scope !== 'home') throw new Error(`recipe dependency ${dep.name} has an invalid scope`);
+      if (dep.source !== undefined && (typeof dep.source !== 'string' || !/^[A-Za-z0-9_.:@+/-]{1,200}$/.test(dep.source))) throw new Error(`recipe dependency ${dep.name} has an invalid source`);
+      if (dep.verify !== undefined && (typeof dep.verify !== 'string' || containsSecret(dep.verify, 'verify'))) throw new Error(`recipe dependency ${dep.name} has an invalid verification command`);
     }
     if (!value.files || typeof value.files !== 'object') throw new Error('directory recipes must contain configuration, skills, integrations and artifacts file lists');
     for (const kind of FILE_KINDS) {
@@ -171,6 +181,9 @@ export function validateRecipeManifest(manifest: unknown, directory?: string): R
       for (const raw of rawFiles) validateFileSpec(raw, kind, directory);
     }
     validateChecks(value.verify);
+    for (const field of ['discovered', 'unresolved'] as const) {
+      if (value[field] !== undefined && (!Array.isArray(value[field]) || containsSecret(value[field], field))) throw new Error(`recipe ${field} must be a non-secret array`);
+    }
   }
 
   if (directory) {
@@ -243,7 +256,7 @@ export function readDirectoryRecipe(directory: string): RecipeManifest {
   try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { throw new Error('recipe.json is not valid JSON'); }
   const result = validateRecipeManifest(manifest, resolved);
   if (result.version !== 2) throw new Error('operational install requires a version 2 directory recipe');
-  if (containsSecret({ id: result.id, name: result.name, dependencies: result.dependencies, files: result.files, verify: result.verify })) throw new Error('recipe directory contains credential-shaped data');
+  if (containsSecret({ id: result.id, name: result.name, dependencies: result.dependencies, files: result.files, verify: result.verify, discovered: result.discovered, unresolved: result.unresolved })) throw new Error('recipe directory contains credential-shaped data');
   const listed = new Set(['recipe.json']);
   for (const kind of FILE_KINDS) for (const file of result.files![kind]) listed.add(file.source);
   for (const hash of result.artifacts) listed.add(`blobs/${hash}`);
