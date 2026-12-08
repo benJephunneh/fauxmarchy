@@ -1,8 +1,11 @@
-# Open Computer — Omarchy guest
+# Fauxmarchy — Omarchy guest
 
-A fork of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer)
-that gives the agent an **Omarchy** desktop instead of Debian/XFCE, runs only on
-Linux/KVM hosts, and boots a preinstalled image instead of walking an installer.
+Fauxmarchy is an independent Linux/KVM project founded on the **Omarchy**
+operating system. It began as a derivative of
+[Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer),
+whose architecture and attribution remain preserved here. Fauxmarchy gives the
+agent an Omarchy desktop instead of Debian/XFCE and boots a preinstalled image
+instead of walking an installer.
 
 The agent still gets its own QEMU machine with a live desktop you can watch; what
 changed is the guest and every layer between the host and it.

@@ -1,7 +1,8 @@
 # Working in this repository
 
-Fauxmarchy is a Linux/KVM fork of open-computer that boots an Omarchy guest as an
-agent's own machine. The product is the guest image and the CLI that manages it;
+Fauxmarchy is an independent Linux/KVM project founded on the Omarchy operating
+system. It began as a derivative of Mintplex-Labs/open-computer and boots an
+Omarchy guest as an agent's own machine. The product is the guest image and the CLI that manages it;
 `DEVELOPMENT.md` is the design record and the place to look before changing
 behaviour. Read it before your first edit — the reasoning behind most of this tree
 is in there, including decisions that look arbitrary until you read them.
