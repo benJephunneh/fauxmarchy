@@ -1,164 +1,161 @@
 # Fauxmarchy
 
-Fauxmarchy gives each AI agent its own Omarchy desktop: an isolated Linux/KVM
-guest with a real Wayland GUI, a browser, a terminal, host-controlled services,
-and a persistent home volume. A human can watch and use the same desktop through
-a browser while the agent works inside it.
+**Give your agent a computer of its own, without giving it yours.**
 
-Fauxmarchy is an independent project founded on the Omarchy Linux distribution.
-It began as a derivative of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer),
-whose architecture and source remain credited below. The guest, provisioning,
-CLI, services, and documentation here describe Fauxmarchy's Omarchy-based
-runtime, not the upstream Debian/XFCE product.
+If you use an AI coding agent to develop software, you have probably encountered
+a problem that better models do not solve: the agent needs somewhere to do its
+work. It needs to install software, change settings, run applications, test the
+results, and sometimes break things. Your daily workstation is rarely the best
+place for that experiment.
 
-## What it provides
+Fauxmarchy gives an agent its own Omarchy computer on your Linux workstation.
+It has a real desktop, a shell, a browser, its own persistent home volume and
+a choice of agent harness. You can use the same desktop as the agent, inspect
+what it has done, or operate the guest from the host without involving a model.
 
-- **One isolated guest per agent.** QEMU overlays share a pinned Omarchy base
-  image while each agent keeps its own home volume, SSH key, harness, and state.
-- **A visible desktop.** Hyprland and Wayland run through virgl; wayvnc and
-  noVNC expose the desktop at a local browser URL. virgl is required for the
-  normal graphical path.
-- **Agent-facing services.** The interface service provides desktop, browser,
-  native-app, vault, and deliverable tools. The memory manager provides the
-  agent's inspectable memory UI.
-- **Multiple harnesses.** The guest can run Pi, Codex, Hermes, or Omarchy's
-  native agent launcher, selected per agent without rebuilding the image.
-- **Portable state and recipes.** Private state archives remain separate from
-  opt-in shareable recipes. Directory recipes can reconstruct software,
-  configuration, skills, integrations, artifacts, and functional verification.
-- **A host CLI and optional Omarchy plugin.** The `open-computer` CLI manages
-  guests; the optional [fauxmarchy-plugin](https://github.com/benJephunneh/fauxmarchy-plugin)
-  presents the same agents in the Omarchy bar.
+The interesting part is what happens next. An agent's computer need not remain
+the computer you originally gave it. As the agent learns a particular job, you
+can turn the software, skills, integrations, configuration and checks that make
+it useful into a shareable recipe. Another developer can reconstruct those
+capabilities in a separate guest, with a fresh personal state.
 
-## Requirements
+You can share what an agent has become without sharing everything it has done.
 
-Fauxmarchy currently supports one platform:
+## If you develop Omarchy
 
-- Linux with `/dev/kvm` and `/dev/dri/renderD128`
-- QEMU/KVM, curl, OpenSSH, socat, and ImageMagick
-- Node.js and npm for building the CLI and service bundles
+Consider a change to an Omarchy setup script, a key binding, a plugin or an
+application integration. Instead of trying it on your own desktop, give an
+agent a dedicated guest in which to implement it. Give a second guest the same
+starting image and ask it to test the candidate change independently.
 
-There are no macOS, Windows, aarch64, or EFI paths. The base image is an
-Omarchy product and is pinned in [`master/image.json`](master/image.json). It is
-not stored in Git; the first image fetch downloads and verifies the published
-image and its unpacked kernel files.
+You can watch either desktop, open a shell, inspect the evidence, or take
+over yourself. A useful test environment can become a recipe that another
+maintainer installs rather than a long series of setup instructions that
+someone must reconstruct by hand.
+
+Fauxmarchy's guest is based on a pinned Omarchy image, but its provisioning
+adapts the desktop and services for agent use. Tests that depend on stock
+Omarchy's exact configuration, physical hardware, boot or graphics behavior
+still need appropriate independent validation. Fauxmarchy complements those
+tests; it does not replace them.
+
+## What you can do with it
+
+- Develop and test software in separate, real Linux workstations without
+  turning your host into an experimental system.
+- Maintain a dedicated agent for a project, with its tools and working files
+  still there when you return.
+- Reproduce a desktop or application defect in a fresh guest, then test a fix
+  against the same starting image.
+- Give a reviewer an independent environment rather than asking the agent
+  that wrote the code to pronounce it correct.
+- Share a developed agent's selected capabilities as a versioned Git
+  repository, with checks that run in the recipient's guest.
+
+Read [Using Fauxmarchy](docs/using-fauxmarchy.md) for practical workflows,
+including a worked Omarchy development example and the recipe lifecycle.
+
+## How it works
+
+QEMU/KVM guests share a pinned, provisioned Omarchy base image. Each has
+its own writable system overlay, home volume, SSH key and agent state.
+Hyprland and Wayland provide the desktop; wayvnc and noVNC let you view and
+operate it through a browser. The normal graphical path requires virgl.
+
+Inside the guest, the interface service provides desktop, structured browser,
+native-application, vault and deliverable tools. Pi, Codex, Hermes and
+Omarchy's native agent launcher are supported harness choices. A host CLI
+manages the guests, and the optional
+[fauxmarchy-plugin](https://github.com/benJephunneh/fauxmarchy-plugin) provides
+access from the Omarchy bar.
+
+These are separate guest environments, not a guarantee that every action is
+safe. Network access, account permissions, provider billing and any external
+services you connect still have real consequences.
 
 ## Install and start
 
-Clone the primary branch and build the host CLI:
+You need a Linux host with KVM and a DRM render node, QEMU, curl, OpenSSH,
+socat, ImageMagick, Node.js and npm. Fauxmarchy currently targets x86-64
+Linux/KVM, not macOS, Windows, aarch64 or EFI.
 
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy.git
 cd fauxmarchy
 bash scripts/bootstrap.sh
-```
-
-For a new host, build the pinned guest image. This is a production operation and
-requires every existing agent to be stopped:
-
-```bash
 ./open-computer build
-```
-
-Then create an agent and open its desktop:
-
-```bash
 ./open-computer start myagent
-open http://localhost:9800
 ```
 
-The default new-agent harness is Codex. To start without opening a Chromium app
-window, use `./open-computer start myagent --no-window`. An existing checkout
-may also expose the same CLI through the optional `fauxmarchy` wrapper, normally
-at `~/.local/bin/fauxmarchy`; the companion plugin uses that wrapper by default.
+The build fetches and verifies the image pinned in
+[`master/image.json`](master/image.json) and provisions it. Build only when
+needed: replacing the shared base image requires every agent to be stopped.
+Starting another agent on an already provisioned base does not require a
+rebuild.
 
-## Daily operation
+The default new-agent harness is Codex. Complete the harness login in the
+guest if required. The start command opens a viewer by default; use
+`--no-window` to start without it. Use `./open-computer list` to find the
+guest's actual desktop URL.
+
+The examples below use the optional `fauxmarchy` wrapper normally installed
+at `~/.local/bin/fauxmarchy`. If you have not installed that wrapper, use
+`./open-computer` from the Fauxmarchy checkout instead.
 
 ```bash
-./open-computer list
-./open-computer status myagent
-./open-computer open myagent
-./open-computer ssh myagent 'sudo -n id -un'
-./open-computer harness myagent              # inspect the selected harness
-./open-computer harness myagent hermes      # change it for later turns
-./open-computer up myagent
-./open-computer down myagent
+fauxmarchy list
+fauxmarchy open myagent
+fauxmarchy ssh myagent 'uname -a'
+fauxmarchy down myagent
+fauxmarchy up myagent
 ```
 
-Use `--json` for scripts and integrations. The CLI also supports agent rename,
-home-volume growth, usage inspection, service restart, VNC endpoint discovery,
-and graceful versus forceful shutdown. `destroy` deletes an agent's disks and
-should be treated as destructive.
+## Share an agent you have developed
 
-The desktop stream is forwarded to `localhost:<app-port>` (normally `9800` for
-the first agent), SSH to port `2222`, and additional guest services can be
-forwarded with `OPEN_COMPUTER_FORWARDS=host:guest,...` before the guest starts.
-
-## Portable state and recipes
-
-Fauxmarchy records agent intent in the guest's `~/.fauxmarchy/` state
-infrastructure. The journal, baseline inventory, and content-addressed blobs
-support private recovery and drift inspection:
+Install the tools you need in a guest. Develop its workflow. Deliberately
+select the capabilities that belong in the shared environment. Then export:
 
 ```bash
-./open-computer state export myagent > myagent.state.tar.zst
-./open-computer state check myagent
-./open-computer state import fresh-agent < myagent.state.tar.zst
+fauxmarchy recipe init myagent ./recipes/myagent
+fauxmarchy verify ./recipes/myagent
 ```
 
-Private archives are not shareable recipes. Recipe exports are explicit and
-exclude credentials, the private journal, unselected discoveries, and wholesale
-home-volume contents. A directory recipe is the operational form:
+Review the directory, including its manifest, selected files, unresolved
+requirements and verification commands, before sharing it. Put the reviewed
+recipe in a Git repository. On another host with a provisioned Fauxmarchy
+base, the recipient can clone that repository and install it:
 
 ```bash
-./open-computer recipe init myagent ./recipes/myagent
-./open-computer recipe export myagent ./recipes/myagent
-./open-computer verify ./recipes/myagent
-./open-computer install ./recipes/myagent fresh-agent
-./open-computer verify ./recipes/myagent fresh-agent
+fauxmarchy install ./recipes/myagent reviewer
+fauxmarchy verify ./recipes/myagent reviewer
 ```
 
-`install` creates or updates the appropriate agent and performs functional
-verification inside the guest. Repeated installation preserves personal state.
-Use `recipe diff` to compare an installed agent with a recipe, and use the
-legacy `recipe install`, `recipe update`, `recipe export`, and `recipe verify`
-commands with `.tar.zst` files when an archive is specifically required.
+The recipient gets a separate agent, not a copy of your home volume or
+authentication. Later exports reconcile selected capabilities with the
+developed guest. Updates are limited to the same recipe identity and its
+owned files; independently developed personal state stays separate.
 
-## Development
+A recipe is not a universal machine backup. Unsupported selected capabilities
+are reported, package versions must be obtainable, and a passing verification
+proves only what the checks cover. Review selected file contents before
+sharing; do not rely on credential detection alone.
 
-Read [`DEVELOPMENT.md`](DEVELOPMENT.md) before changing behavior. It records the
-guest layout, provisioning boundaries, harness contracts, state design, browser
-integration, and validation expectations.
+## Documentation
 
-Common host-side checks are:
-
-```bash
-cd cli
-npm run typecheck
-npm test
-npm run build
-
-cd ../
-bash -n scripts/window.sh
-bash -n services/build.sh
-bash scripts/test.sh
-bash services/build.sh
-```
-
-`./open-computer build` is the golden-image build and is intentionally separate
-from these host-side checks. Never commit agent disks, images, keys, credentials,
-or `.env` files.
+- [Using Fauxmarchy](docs/using-fauxmarchy.md): development workflows, practical
+  examples, what to share and what to keep private.
+- [Agent onboarding](docs/agent-onboarding.md): host and guest interfaces,
+  harnesses, authentication, browser tools and credential boundaries.
+- [Development](DEVELOPMENT.md): installation details, design decisions,
+  provisioning, troubleshooting and developer checks.
+- [Portable state design](docs/design/state.md): journal, inventory, recipe
+  ownership and verification.
+- [API](docs/API.md): programmatic guest interaction.
 
 ## Attribution and license
 
-Fauxmarchy preserves the upstream [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer)
-architecture and attribution while targeting Omarchy. Omarchy is the guest OS;
-references to Omarchy in provisioning, paths, harnesses, and the desktop theme
-are genuine runtime references.
-
-Open Computer was created by Mintplex Labs. Its upstream attribution and
-corresponding-source obligations remain acknowledged here and in the source
-history.
-
-This project is licensed under [AGPL-3.0](LICENSE), inherited from upstream.
+Fauxmarchy is an independent project founded on Omarchy. It began as a
+derivative of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer).
+The original architecture and source are credited to Mintplex Labs and its
+contributors. This project is licensed under [AGPL-3.0](LICENSE).
 Copyright notices and corresponding-source obligations remain in force.
