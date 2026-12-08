@@ -1,5 +1,10 @@
 # Using Fauxmarchy
 
+> **Documentation for the forthcoming CLI revision.** Commands in this
+> branch describe the intended interface, not the currently released CLI.
+> See [CLI transition](cli-transition.md) for the current equivalents
+> and the remaining implementation decisions.
+
 You do not need another assistant just because you have another task. You may
 need another **computer** because the work requires another environment.
 
@@ -11,8 +16,9 @@ parts of its environment for someone else.
 
 This guide assumes you have followed the [installation instructions](../README.md)
 and have a provisioned base image. The commands use the installed
-`fauxmarchy` wrapper. If it is absent, use `./open-computer` from the
-Fauxmarchy checkout. The exact CLI options are available through `--help`.
+`fauxmarchy` wrapper. If it is absent, consult the [transition guide](cli-transition.md) for the
+checkout's current executable and syntax. The revised CLI uses `--help` for syntax and `help <command>` for practical
+explanations. See the [CLI reference](cli-reference.md).
 
 ## 1. Develop Omarchy without developing on your own desktop
 
@@ -21,23 +27,23 @@ desktop integration. The question is not merely whether the code compiles.
 Does the change actually work when an Omarchy user tries it? Does a separate
 installation behave the same way?
 
-Create two guests from the existing base:
+Create two instances from the existing base:
 
 ```bash
-fauxmarchy start omarchy-dev
-fauxmarchy start omarchy-test
+fauxmarchy create omarchy-dev -o
+fauxmarchy create omarchy-test -o
 fauxmarchy list
 ```
 
 Give the first agent your development task. Have it obtain the relevant source
-checkout **inside its guest**, make the change on a task branch and exercise
+checkout **inside its instance**, make the change on a task branch and exercise
 the result. Give the second agent the exact candidate revision and a
 description of the behavior you expect, not just the first agent's conclusion.
 
 For example, if you are changing how a desktop plugin handles configuration
 reloads, ask the developer to implement the change and demonstrate it. Ask the
 tester independently to reproduce the original failure, install the candidate
-into its own guest, and check the original failure and neighboring behaviors.
+into its own instance, and check the original failure and neighboring behaviors.
 
 A task for the testing agent might be:
 
@@ -55,38 +61,38 @@ fauxmarchy open omarchy-test
 fauxmarchy ssh omarchy-test 'uname -a; cat /etc/os-release'
 ```
 
-The two guests give the developer and tester independent machine state. They
+The two instances give the developer and tester independent machine state. They
 do not automatically provide independent judgment: assign the tester its own
 task and evidence requirements. There is no need to run another AI model for
 ordinary shell checks; a host-side script or agent can use SSH directly.
 
-**Choose the right test boundary.** Both guests use the same pinned base image
-and Fauxmarchy's guest-specific provisioning. That is useful for controlled
+**Choose the right test boundary.** Both instances use the same pinned base image
+and Fauxmarchy's instance-specific provisioning. That is useful for controlled
 comparisons but is not equivalent to two pristine stock Omarchy installs.
 Use a stock installation or physical test machine for behavior that depends
 on stock desktop configuration, particular GPUs, suspend/resume, firmware,
 bootloaders or installation media. To test a different Omarchy base release,
 follow the image-version procedure in [DEVELOPMENT.md](../DEVELOPMENT.md);
-changing the shared base is not a per-guest switch.
+changing the shared base is not a per-instance switch.
 
 ## 2. Reproduce an issue rather than describing it
 
 A bug report often contains an important sentence: "It only happens on my
-machine." A fresh guest is a useful place to start reconstructing the
+machine." A fresh instance is a useful place to start reconstructing the
 conditions behind that sentence.
 
-1. Create a guest dedicated to the report.
+1. Create a instance dedicated to the report.
 2. Establish the pinned Omarchy version and the software/configuration needed
    to reproduce the issue. Keep the reproduction data synthetic where possible.
 3. Ask the agent to find the smallest sequence that demonstrates the failure.
 4. Preserve the exact revision, relevant settings and a check that can
    distinguish failure from success.
-5. Give a second guest the same selected setup and test the proposed fix.
+5. Give a second instance the same selected setup and test the proposed fix.
 
 Where the reproduction uses supported packages and selected home files, a
 Fauxmarchy recipe can carry the fixture, required tools and checks to another
 maintainer. Keep any remaining manual prerequisites in the report. Do not
-claim reproducibility until another guest has demonstrated it.
+claim reproducibility until another instance has demonstrated it.
 
 A useful reproduction is a working environment and a test, not merely a
 transcript of an agent investigating the problem.
@@ -98,44 +104,44 @@ can inspect changes, use the necessary linters and execute the appropriate
 regressions. Give it a dedicated workstation.
 
 ```bash
-fauxmarchy start shell-reviewer
+fauxmarchy create shell-reviewer -o
 ```
 
-Install the tools in the guest, not on your host. Have the agent develop and
+Install the tools in the instance, not on your host. Have the agent develop and
 refine a review procedure, use it against real examples and preserve the
-parts that prove useful. Stop the guest when you are finished; bring it back
+parts that prove useful. Unload the instance when you are finished; load it again
 when you need it:
 
 ```bash
-fauxmarchy down shell-reviewer
-fauxmarchy up shell-reviewer
+fauxmarchy unload shell-reviewer
+fauxmarchy load shell-reviewer
 ```
 
-The guest's persistent home volume keeps the working files, configuration
+The instance's persistent home volume keeps the working files, configuration
 and authentication state. A new conversation does not require a new machine;
-choose a new guest when you need independent machine state.
+choose a new instance when you need independent machine state.
 
 You might maintain a similar workstation for browser-based application
 testing, documentation, database development or release preparation. Each
 can have its own harness, tools and permissions. Be deliberate about the
-accounts you authorize in each guest: a separate VM does not make actions
+accounts you authorize in each instance: a separate VM does not make actions
 against a shared remote service independent or harmless.
 
 ## 4. Share a specialist's capabilities
 
 The important distinction is between developing an agent and distributing
-that development. You can develop a guest normally, then decide later that
+that development. You can develop a instance normally, then decide later that
 its useful capabilities should become a recipe.
 
-Here is a small example using the reviewer guest from the previous section.
+Here is a small example using the reviewer instance from the previous section.
 Enter its shell:
 
 ```bash
 fauxmarchy ssh shell-reviewer
 ```
 
-The following commands run **inside the guest**. Install a review tool if you
-need it, inspect what the guest has acquired, and select the tool for sharing:
+The following commands run **inside the instance**. Install a review tool if you
+need it, inspect what the instance has acquired, and select the tool for sharing:
 
 ```bash
 sudo pacman -S --needed shellcheck
@@ -164,8 +170,8 @@ it does not guarantee that every harness will discover or use it.
 Back on the host, export into a new directory and inspect its integrity:
 
 ```bash
-fauxmarchy recipe init shell-reviewer ./recipes/shell-reviewer
-fauxmarchy verify ./recipes/shell-reviewer
+fauxmarchy recipe export shell-reviewer ./recipes/shell-reviewer
+fauxmarchy recipe check ./recipes/shell-reviewer
 ```
 
 Inspect `recipe.json` and the selected file contents. Read the verification
@@ -179,12 +185,13 @@ a provisioned Fauxmarchy base, clone the recipe repository and run the
 following commands from the directory containing the clone:
 
 ```bash
-fauxmarchy install ./shell-reviewer reviewer-copy
-fauxmarchy verify ./shell-reviewer reviewer-copy
+fauxmarchy create reviewer-copy -r ./shell-reviewer -o
+fauxmarchy recipe check ./shell-reviewer reviewer-copy
 ```
 
-The install provisions a new guest if needed, applies the declared
-dependencies and files, then runs its verification commands in that guest.
+Creation from a recipe makes a new instance, applies the declared dependencies
+and files, and runs the required verification. The `-o` switch leaves its desktop
+open; without `-l` or `-o`, the instance is left unloaded.
 Review the receipt, log in to the harness if necessary and demonstrate the
 actual review task. The manifest's integrity check alone does not prove the
 agent performs the job well.
@@ -193,16 +200,24 @@ agent performs the job well.
 
 You or another developer can improve the reconstructed reviewer. Select
 a newly required tool, revise a skill, or record a deliberate software
-removal. Export a refreshed recipe from the developed guest:
+removal. Export a refreshed recipe from the developed instance:
 
 ```bash
 fauxmarchy recipe export reviewer-copy ./shell-reviewer
-fauxmarchy verify ./shell-reviewer
+fauxmarchy recipe check ./shell-reviewer
 ```
 
 Review the diff in Git. Share the changed recipe through your normal
-repository workflow. A recipient can apply it to an existing agent installed
-from that same recipe identity using `fauxmarchy install` again.
+repository workflow. A recipient can apply it to an existing instance that uses the same recipe
+identity:
+
+```bash
+fauxmarchy recipe apply ./shell-reviewer reviewer-copy
+```
+
+Review the proposed changes before confirming. Use `-y` only when you intend
+to apply them without a prompt. Exporting a new recipe needs no confirmation;
+revising an existing one does.
 
 A removed package is omitted from fresh downstream installations; a package
 subsequently reinstalled and reselected returns to the manifest. Existing
@@ -215,7 +230,23 @@ The point is to share a repeatable starting environment, then allow its
 recipients to develop it further. A recipe is not a complete copy of an
 agent's memory, conversation, filesystem or account.
 
-## 5. What to preserve, and what not to share
+## 5. Keep a recipe current
+
+The planned source-aware update operation is distinct from applying a recipe.
+It checks for newer dependencies without modifying either the recipe or any
+instance:
+
+```bash
+fauxmarchy recipe update ./shell-reviewer
+```
+
+Use `-a` to accept individual dependency-consistent groups, or `-A` to accept
+the whole compatible plan. The recipe changes; the instance does not. Review
+and test the revised recipe before applying it. Omarchy plugin inclusion and
+source-aware updates require additional implementation; they are not yet
+established capabilities. See the [CLI reference](cli-reference.md#recipe-update).
+
+## 6. What to preserve, and what not to share
 
 There are three distinct things worth preserving:
 
@@ -230,6 +261,15 @@ contain sensitive operational data and should remain private. Back up personal
 files and other irreplaceable data separately using an appropriate backup
 mechanism.
 
+If a project uses Fauxmarchy in its development process, keep its reviewed
+recipes in a tracked directory such as `fauxmarchy/`. Keep the actual image,
+instance disks, SSH keys and private archives outside the project whenever
+possible. If you deliberately use a local runtime directory named
+`.fauxmarchy/`, add `/.fauxmarchy/` to the project's existing `.gitignore`.
+This is a convention, not an automatic Fauxmarchy project initializer. Git
+ignore rules do not remove already tracked files or protect secrets by
+themselves. Do not ignore the shareable recipes.
+
 Authentication is not a portable capability. Recipients should authenticate
 with their own accounts or specifically authorized access. Never include
 tokens, session data, private keys, personal records or credential-bearing
@@ -241,10 +281,10 @@ from someone else as you would a setup script before running it. Keep work
 that can affect external systems within explicitly authorized accounts and
 scopes.
 
-## 6. Operate a small development laboratory
+## 7. Operate a small development laboratory
 
-You can manage guests through the optional Omarchy plugin or the CLI.
-For repeated tests, use the CLI and the guest interface API rather than
+You can manage instances through the optional Omarchy plugin or the CLI.
+For repeated tests, use the CLI and the instance interface API rather than
 opening a viewer and automating clicks in it.
 
 ```bash
@@ -255,12 +295,12 @@ fauxmarchy ssh omarchy-test 'git --version'
 
 Consult [Agent onboarding](agent-onboarding.md) for the actual interfaces,
 session boundaries, and HTTP endpoints. The host can submit prompts to an
-identified guest's harness and observe its results; the human viewer is
+identified instance's harness and observe its results; the human viewer is
 not the only interface. A submitted prompt is not evidence of successful
 work. Check the result of the task.
 
-A guest consumes memory, disk and CPU while running; create as many as your
-machine and chosen inference provider can reasonably support. Stop those
+A instance consumes memory, disk and CPU while running; create as many as your
+machine and chosen inference provider can reasonably support. Unload those
 you are not using. A fresh conversation is a cheaper boundary when the
 machine itself need not be independent.
 
@@ -271,8 +311,8 @@ agents.
 ## Where to go next
 
 Start with one real task whose environment you would rather not change on
-your workstation. Develop it in a guest. When it becomes useful, decide
-what belongs in a shareable recipe and prove that another guest can use it.
+your workstation. Develop it in a instance. When it becomes useful, decide
+what belongs in a shareable recipe and prove that another instance can use it.
 
 See [DEVELOPMENT.md](../DEVELOPMENT.md) for host requirements and troubleshooting,
 [Agent onboarding](agent-onboarding.md) for interfaces and operating boundaries,
