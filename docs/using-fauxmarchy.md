@@ -16,9 +16,10 @@ parts of its environment for someone else.
 
 This guide assumes you have followed the [installation instructions](../README.md)
 and have a provisioned base image. The commands use the installed
-`fauxmarchy` wrapper. If it is absent, consult the [transition guide](cli-transition.md) for the
-checkout's current executable and syntax. The revised CLI uses `--help` for syntax and `help <command>` for practical
-explanations. See the [CLI reference](cli-reference.md).
+`fauxmarchy` wrapper. If it is absent, consult the
+[transition guide](cli-transition.md) for the checkout's current executable
+and syntax. The revised CLI uses `--help` for syntax and `help <command>`
+for practical explanations. See the [CLI reference](cli-reference.md).
 
 ## 1. Develop Omarchy without developing on your own desktop
 
@@ -81,7 +82,7 @@ A bug report often contains an important sentence: "It only happens on my
 machine." A fresh instance is a useful place to start reconstructing the
 conditions behind that sentence.
 
-1. Create a instance dedicated to the report.
+1. Create an instance dedicated to the report.
 2. Establish the pinned Omarchy version and the software/configuration needed
    to reproduce the issue. Keep the reproduction data synthetic where possible.
 3. Ask the agent to find the smallest sequence that demonstrates the failure.
@@ -130,7 +131,7 @@ against a shared remote service independent or harmless.
 ## 4. Share a specialist's capabilities
 
 The important distinction is between developing an agent and distributing
-that development. You can develop a instance normally, then decide later that
+that development. You can develop an instance normally, then decide later that
 its useful capabilities should become a recipe.
 
 Here is a small example using the reviewer instance from the previous section.
@@ -208,8 +209,8 @@ fauxmarchy recipe check ./shell-reviewer
 ```
 
 Review the diff in Git. Share the changed recipe through your normal
-repository workflow. A recipient can apply it to an existing instance that uses the same recipe
-identity:
+repository workflow. A recipient can apply it to an existing instance that
+uses the same recipe identity:
 
 ```bash
 fauxmarchy recipe apply ./shell-reviewer reviewer-copy
@@ -299,9 +300,9 @@ identified instance's harness and observe its results; the human viewer is
 not the only interface. A submitted prompt is not evidence of successful
 work. Check the result of the task.
 
-A instance consumes memory, disk and CPU while running; create as many as your
-machine and chosen inference provider can reasonably support. Unload those
-you are not using. A fresh conversation is a cheaper boundary when the
+An instance uses disk space even when unloaded. Loaded instances also use
+memory and CPU. Create as many as your machine and chosen inference
+provider can reasonably support; unload those you are not using. A fresh conversation is a cheaper boundary when the
 machine itself need not be independent.
 
 The most useful arrangement may be a developer, an independent tester and a
@@ -311,7 +312,7 @@ agents.
 ## Where to go next
 
 Start with one real task whose environment you would rather not change on
-your workstation. Develop it in a instance. When it becomes useful, decide
+your workstation. Develop it in an instance. When it becomes useful, decide
 what belongs in a shareable recipe and prove that another instance can use it.
 
 See [DEVELOPMENT.md](../DEVELOPMENT.md) for host requirements and troubleshooting,

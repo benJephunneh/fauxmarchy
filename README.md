@@ -13,8 +13,10 @@ work. It needs to install software, change settings, run applications, test the
 results, and sometimes break things. Your daily workstation is rarely the best
 place for that experiment.
 
-Fauxmarchy builds on Mintplex Labs' [Open Computer](https://github.com/Mintplex-Labs/open-computer): give an agent its own computer. Fauxmarchy brings that idea to Omarchy on your Linux workstation. We call each separately managed computer an **instance**.
-It has a real desktop, a shell, a browser, its own persistent home volume and
+Fauxmarchy builds on Mintplex Labs' [Open Computer](https://github.com/Mintplex-Labs/open-computer):
+give an agent its own computer. Fauxmarchy brings that idea to Omarchy on
+your Linux workstation. We call each separately managed computer an
+**instance**. It has a real desktop, a shell, a browser, its own persistent home volume and
 a choice of agent harness. You can use the same desktop as the agent, inspect
 what it has done, or operate the instance from the host without involving a model.
 
@@ -30,13 +32,13 @@ You can share what an agent has become without sharing everything it has done.
 
 Consider a change to an Omarchy setup script, a key binding, a plugin or an
 application integration. Instead of trying it on your own desktop, give an
-agent a dedicated instance in which to implement it. Give a second instance the same
-starting image and ask it to test the candidate change independently.
+agent a dedicated instance in which to implement it. Give a second instance
+the same starting image and ask it to test the candidate change independently.
 
 You can watch either desktop, open a shell, inspect the evidence, or take
 over yourself. A useful test environment can become a recipe that another
-maintainer installs rather than a long series of setup instructions that
-someone must reconstruct by hand.
+maintainer can use to reconstruct the environment rather than following
+a long series of manual setup instructions.
 
 Fauxmarchy's instance is based on a pinned Omarchy image, but its provisioning
 adapts the desktop and services for agent use. Tests that depend on stock
@@ -69,8 +71,8 @@ operate it through a browser. The normal graphical path requires virgl.
 
 Inside the instance, the interface service provides desktop, structured browser,
 native-application, vault and deliverable tools. Choose Codex, Hermes, Pi or
-Omarchy native (the agent selected within that instance's Omarchy installation). A host CLI
-manages the instances, and the optional
+Omarchy native (the agent selected within that instance's Omarchy
+installation). A host CLI manages the instances, and the optional
 [fauxmarchy-plugin](https://github.com/benJephunneh/fauxmarchy-plugin) provides
 access from the Omarchy bar.
 
@@ -135,7 +137,7 @@ that detailed help.
 
 ## Share an agent you have developed
 
-Install the tools you need in a instance. Develop its workflow. Deliberately
+Install the tools you need in an instance. Develop its workflow. Deliberately
 select the capabilities that belong in the shared environment. Then export:
 
 ```bash
@@ -146,7 +148,7 @@ fauxmarchy recipe check ./recipes/developer
 Review the directory, including its manifest, selected files, unresolved
 requirements and verification commands, before sharing it. Put the reviewed
 recipe in a Git repository. On another host with a provisioned Fauxmarchy
-base, the recipient can clone that repository and install it:
+base, the recipient can clone that repository and create an instance from its recipe:
 
 ```bash
 fauxmarchy create reviewer -r ./recipes/developer -o
@@ -171,7 +173,6 @@ sharing; do not rely on credential detection alone.
   options, examples and effects.
 - [CLI transition](docs/cli-transition.md): existing equivalents, compatibility
   and implementation boundaries.
-
 - [Using Fauxmarchy](docs/using-fauxmarchy.md): development workflows, practical
   examples, what to share and what to keep private.
 - [Agent onboarding](docs/agent-onboarding.md): host and instance interfaces,
@@ -186,7 +187,6 @@ sharing; do not rely on credential detection alone.
 
 Fauxmarchy is an independent project founded on Omarchy. It began as a
 derivative of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer).
-The original idea, architecture and source are credited to Mintplex Labs and its
-contributors. Fauxmarchy extends their work; it does not claim to have invented
-an agent's own computer. This project is licensed under [AGPL-3.0](LICENSE).
+The original idea, architecture and source are credited to Mintplex Labs
+and its contributors. Fauxmarchy extends their work. This project is licensed under [AGPL-3.0](LICENSE).
 Copyright notices and corresponding-source obligations remain in force.

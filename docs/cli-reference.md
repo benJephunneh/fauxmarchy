@@ -63,7 +63,7 @@ Options after a command belong to that command. Destructive commands have
 no single-letter shortcuts.
 
 The detailed help is intended to ship with Fauxmarchy and work offline.
-`fauxmarchy help recipe update` opens the update explanation; 
+`fauxmarchy help recipe update` opens the update explanation;
 `fauxmarchy recipe update --help` shows its syntax. These are different
 levels of detail, not different operations.
 
@@ -206,7 +206,7 @@ fauxmarchy recipe --help
 Export and apply shareable capabilities
    export    Create or revise a recipe from an instance
    apply     Apply a recipe to an existing instance
-   check     Check a recipe or its conformity to an instance
+   check     Check a recipe or an instance against it
    diff      Compare a recipe with an instance
    update    Check for newer dependency versions
 ```
@@ -449,7 +449,7 @@ for two independently retained disk files.
 ```text
 fauxmarchy image build
 fauxmarchy image status
-fauxmarchy image fetch [--force] [--manifest PATH_OR_URL | --latest]
+fauxmarchy image fetch [--force] [--manifest PATH_OR_URL] [--latest]
 fauxmarchy image load [--graphics MODE]
 fauxmarchy image unload
 fauxmarchy image provision
