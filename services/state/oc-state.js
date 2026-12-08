@@ -1834,7 +1834,7 @@ function recordSoftwareRemoval(flags) {
   if (!flags.scope && matching.length > 1) throw new Error(`software removal is ambiguous; specify --scope for ${flags.manager}:${flags.name}`);
   const scope = flags.scope || matching[0]?.[1]?.value?.scope || softwareScope(flags.manager, null);
   if (inventorySoftware(flags.manager, flags.name, scope)) throw new Error(`software is still installed: ${flags.manager}:${flags.name}`);
-  const existing = softwareStateEntry(state, flags.manager, flags.name, scope) || (matching[0] ? { key: matching[0][0], entry: matching[0][1] } : null);
+  const existing = softwareStateEntry(state, flags.manager, flags.name, scope);
   const previous = existing?.entry?.value || {
     manager: flags.manager,
     name: flags.name,

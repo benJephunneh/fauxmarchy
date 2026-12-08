@@ -583,22 +583,37 @@ exit 0
   assert.equal(source.run(["baseline"], { env }).code, 0);
   fs.writeFileSync(userMarker, "installed\n");
   fs.writeFileSync(systemMarker, "installed\n");
+  let result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", "system", "--why", "the system installation is required by the shared workflow"], { env });
+  assert.equal(result.code, 0, result.out);
+  fs.rmSync(userMarker);
+  result = source.run(["software", "record-remove", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the absent user installation was deliberately removed"], { env });
+  assert.equal(result.code, 0, result.out);
+  let state = JSON.parse(source.run(["show", "--json"], { env }).out);
+  let remaining = Object.values(state.software || {}).filter((entry) => entry.value.name === "org.example.App");
+  assert.deepEqual(remaining.map((entry) => entry.value.scope), ["system"]);
+  let archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  let extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-unrecorded-user-"));
+  execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
+  let manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  assert.deepEqual(manifest.dependencies.map((dependency) => dependency.scope), ["system"]);
+
+  fs.writeFileSync(userMarker, "installed\n");
   for (const scope of ["user", "system"]) {
-    const result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", scope, "--why", `${scope} installation is required by the shared workflow`], { env });
+    result = source.run(["recipe", "select-software", "--manager", "flatpak", "--name", "org.example.App", "--scope", scope, "--why", `${scope} installation is required by the shared workflow`], { env });
     assert.equal(result.code, 0, result.out);
   }
-  let state = JSON.parse(source.run(["show", "--json"], { env }).out);
+  state = JSON.parse(source.run(["show", "--json"], { env }).out);
   const selected = Object.entries(state.software || {}).filter(([, entry]) => entry.value.name === "org.example.App");
   assert.equal(selected.length, 2);
   assert.notEqual(selected[0][0], selected[1][0]);
-  let archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
-  let extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-export-"));
+  archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
+  extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-export-"));
   execFileSync("tar", ["--zstd", "--extract", "--file=-", "--directory", extracted], { input: archive });
-  let manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
+  manifest = JSON.parse(fs.readFileSync(path.join(extracted, "recipe.json"), "utf8"));
   assert.deepEqual(manifest.dependencies.map((dependency) => [dependency.scope, dependency.version]), [["system", "2.0"], ["user", "1.0"]]);
 
   fs.rmSync(userMarker);
-  let result = source.run(["software", "record-remove", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the user installation was deliberately removed"], { env });
+  result = source.run(["software", "record-remove", "--manager", "flatpak", "--name", "org.example.App", "--scope", "user", "--why", "the user installation was deliberately removed"], { env });
   assert.equal(result.code, 0, result.out);
   archive = execFileSync(process.execPath, [SCRIPT, "recipe", "export-directory"], { env: { ...source.env, ...env }, maxBuffer: 4 * 1024 * 1024 });
   extracted = fs.mkdtempSync(path.join(os.tmpdir(), "oc-state-scoped-removed-"));
