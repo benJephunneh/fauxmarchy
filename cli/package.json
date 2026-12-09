@@ -1,7 +1,7 @@
 {
-  "name": "@open-computer/cli",
+  "name": "@fauxmarchy/cli",
   "version": "0.1.0",
-  "description": "Cross-platform TypeScript CLI for open-computer VM management",
+  "description": "Linux/KVM CLI for Fauxmarchy instance management",
   "bin": {
     "fauxmarchy": "./dist/fauxmarchy",
     "open-computer": "./dist/open-computer"
@@ -12,7 +12,7 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "dev": "ts-node src/index.ts",
     "watch": "tsc --watch",
-    "start": "node dist/open-computer"
+    "start": "node dist/fauxmarchy.js"
   },
   "dependencies": {
     "commander": "^12.1.0"

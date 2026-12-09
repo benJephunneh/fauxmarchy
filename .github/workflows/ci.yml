@@ -51,7 +51,13 @@ jobs:
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
           npm run build --prefix cli
-          ./open-computer --help
+          test -L ./fauxmarchy
+          test -x ./fauxmarchy
+          ./fauxmarchy --help
+          diff <(./fauxmarchy --help) <(./open-computer --help)
+          diff <(./fauxmarchy --version) <(node cli/dist/open-computer.js --version)
+          test -f cli/dist/fauxmarchy.js
+          bash -n scripts/bootstrap.sh
 
       - name: Build service bundles
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}

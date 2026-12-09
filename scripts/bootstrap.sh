@@ -1,7 +1,7 @@
 #!/bin/bash
 # One-time setup for a fresh clone: build the CLI that everything else calls.
 #
-# `./open-computer` is a tracked symlink into cli/dist, and cli/dist is build
+# `./fauxmarchy` is a tracked symlink into cli/dist, and cli/dist is build
 # output, so in a new clone the command is a dangling link. This builds it and
 # checks the host has what a guest needs. Safe to re-run.
 set -euo pipefail
@@ -45,6 +45,6 @@ chmod +x cli/dist/fauxmarchy
 
 say ""
 say "Ready. Next:"
-say "  ./open-computer build      # fetch the pinned Omarchy image, provision, bake"
-say "  ./open-computer create myagent"
-say "  open http://localhost:9800"
+say "  ./fauxmarchy image build  # fetch the pinned Omarchy image, provision, bake"
+say "  ./fauxmarchy create myagent -o"
+say "  ./fauxmarchy --help"
