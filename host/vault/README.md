@@ -76,9 +76,12 @@ stays short enough to read.
     # 3. age, if you will use sealed answers (the phone flow)
     sudo pacman -S age
 
-    # 4. Run it as a user unit, so it shares your gpg-agent
+    # 4. Run it as a user unit, so it shares your gpg-agent.
+    # The template assumes ~/Work/fauxmarchy. Adjust Documentation and ExecStart
+    # in the installed unit to the actual checkout path if yours differs.
     mkdir -p ~/.config/systemd/user
     cp host/vault/systemd/fx-vault.service ~/.config/systemd/user/
+    # Confirm the checkout path in ~/.config/systemd/user/fx-vault.service first.
     systemctl --user daemon-reload && systemctl --user enable --now fx-vault
 
     # 5. Ask for one thing, by hand, before letting an agent ask

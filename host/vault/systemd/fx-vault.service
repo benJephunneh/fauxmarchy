@@ -1,13 +1,14 @@
 [Unit]
 Description=fx-vault — credential broker for the Fauxmarchy guest
-Documentation=file:%h/Work/open-computer/host/vault/README.md
+# Adjust this and ExecStart to the actual checkout when installing elsewhere.
+Documentation=file:%h/Work/fauxmarchy/host/vault/README.md
 # The guest reaches this on 127.0.0.1:7788 through QEMU's user-network alias
 # (10.0.2.2). Nothing else should be listening there.
 After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/node %h/Work/open-computer/host/vault/broker.js
+ExecStart=/usr/bin/node %h/Work/fauxmarchy/host/vault/broker.js
 Restart=on-failure
 RestartSec=2
 # The broker reads `pass` and therefore needs the GPG agent that belongs to the

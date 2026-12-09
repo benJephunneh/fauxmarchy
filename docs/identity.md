@@ -29,6 +29,10 @@ corresponding source when the license requires it.
 | FAUXMARCHY_SSH_CONFIG | OPEN_COMPUTER_SSH_CONFIG |
 | FAUXMARCHY_AGENTMAIL_KEY | OPEN_COMPUTER_AGENTMAIL_KEY |
 
+Inside the guest, `FAUXMARCHY_AGENT_ENV` takes precedence over the legacy
+`OPEN_COMPUTER_AGENT_ENV` override when both are nonempty. Existing guest files
+and default locations are unchanged.
+
 The image and registry locations are not changed by choosing the new spelling.
 Do not supply a different location by accident when upgrading.
 
@@ -41,13 +45,17 @@ Do not supply a different location by accident when upgrading.
 | `/etc/open-computer/image` | Existing image identity stamp; changing it without a coordinated reader/writer transition would break state and base identity checks. |
 | `~/.local/state/open-computer` | Existing harness and session metadata; do not strand session history by changing its path. |
 | MCP registration `open-computer`, server identifier `open-computer-desktop`, `OPEN_COMPUTER_MCP`, Hermes session source | Existing Codex/Hermes configurations and tool identities. Avoid duplicate registrations or loss of existing session identity. |
+| `/tmp/.open-computer-active-tab` | Shared active-tab selection between browser extensions; keep mixed service artifacts interoperable. |
 | `_openComputerAgentUrl`, `open-computer:desktop-focus` | Compatibility with previously loaded parent/child browser pages and injected URLs; new UI accepts both spellings. |
 | Legacy command examples, tests, archive/format identifiers and design records | Explicitly describe or prove compatibility or preserve historical evidence. |
 | Mintplex Labs, Open Computer, AnythingLLM | Accurate upstream credit, historical identification, original URLs and required legal notices. |
 
 Older `oc-*` tools, disk labels, state formats, protocol fields and paths likewise
 remain where they are functional contracts rather than product branding. This
-revision does not migrate or rebuild existing guests. The new names become
+revision does not migrate or rebuild existing guests. The vault user-unit
+source template now uses the canonical checkout name; on installation, adjust
+its checkout path to the real repository location. Already-installed units
+are not changed. The new names become
 visible inside a guest when its service artifacts are appropriately updated;
 renaming source files does not retroactively modify installed images.
 

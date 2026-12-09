@@ -3,7 +3,7 @@ const path = require("path");
 
 const QEMU_HOST_GATEWAY = "10.0.2.2";
 
-// Default location of the per-agent .env inside the VM. The open-computer CLI scp's
+// Default location of the per-agent .env inside the VM. The Fauxmarchy CLI scp's
 // agents/<name>/.env here on boot so each agent VM can deterministically
 // override values from the service-level .env.
 const DEFAULT_AGENT_ENV = path.join(process.env.HOME || "/home/agent", "agent.env");
@@ -49,7 +49,7 @@ function loadDotEnv(serviceRoot) {
 // were set externally (e.g. by systemd) are respected and never clobbered,
 // so agent .env cannot break VM-critical vars like PORT.
 function loadAgentEnv(envPath, serviceKeys) {
-  const resolved = envPath || process.env.OPEN_COMPUTER_AGENT_ENV || DEFAULT_AGENT_ENV;
+  const resolved = envPath || process.env.FAUXMARCHY_AGENT_ENV || process.env.OPEN_COMPUTER_AGENT_ENV || DEFAULT_AGENT_ENV;
   const entries = parseEnvFile(resolved);
   if (!entries.length && !fs.existsSync(resolved)) return null;
   for (const [key, val] of entries) {

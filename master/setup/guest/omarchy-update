@@ -30,7 +30,7 @@ cat >&2 <<MSG
   from inside the guest.
 
   Moving forward means rebuilding the image on the host, not updating here:
-      ./open-computer build          (the pin lives in master/image.json)
+      ./fauxmarchy image build          (the pin lives in master/image.json)
 
 MSG
 
