@@ -1,122 +1,98 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { Command } from 'commander';
-import { BASE_DISK, DISK_SIZE, HOME_DISK_SIZE, VM_USER, ROOT } from '../config.js';
+import { Command, Option } from 'commander';
+import { VM_USER, ROOT } from '../config.js';
 import {
-  agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, writeAgentJson,
-  updateAgentJson, nextIndex, listAgents, pidfilePath, monitorSockPath, renameAgent,
+  agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, updateAgentJson, listAgents,
+  pidfilePath, monitorSockPath, renameAgent,
 } from '../registry.js';
-import { isRunning, inspectVm, killPid, qemuImgCreate, qemuImgCreateHome, removeMonitorSock } from '../vm.js';
+import { isRunning, inspectVm, killPid, removeMonitorSock } from '../vm.js';
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
-import { execUpCommand } from './control.js';
+import { execUpCommand, syncStateTool } from './control.js';
 import { imageSize, homeUsed, usedPercent } from '../volume.js';
+import type { Graphics } from '../vm.js';
+import { createAgent, writeHarnessEnv, HARNESS_NAMES } from '../agent-factory.js';
+import { installDirectory } from './install.js';
+import { unloadAgent } from './control.js';
+import { exportOperationalDirectory } from './recipe.js';
+import { readLine, confirm } from '../confirm.js';
 
-function createAgentKey(dir: string): void {
-  const key = `${dir}/id_ed25519`;
-  if (fs.existsSync(key)) return;
-  const r = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'agent', '-f', key]);
-  if (r.status !== 0) jsonErr('ssh-keygen failed while creating the agent key.');
+export { createAgent } from '../agent-factory.js';
+
+function sha256(file: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-/** Harnesses the guest service knows about (services/interface-service/harnesses). */
-const HARNESS_NAMES = ['pi', 'hermes', 'codex', 'omarchy'];
-
-/**
- * The guest's service reads this file on boot, so the harness choice travels
- * with the agent rather than being baked into the image.
- */
-function writeHarnessEnv(name: string, harness: string): void {
-  const file = agentEnvPath(name);
-  let lines: string[] = [];
-  if (fs.existsSync(file)) {
-    lines = fs.readFileSync(file, 'utf8').split('\n')
-      .filter((l: string) => !l.startsWith('AGENT_HARNESS='));
-  }
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  lines.push(`AGENT_HARNESS=${harness}`);
-  fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
+function verifyQcow(file: string): void {
+  const result = spawnSync('qemu-img', ['check', '--force-share', file], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`qemu-img check failed for ${file}: ${String(result.stderr || result.stdout || '').trim()}`);
 }
 
-interface CreateOptions {
-  start: boolean;
-  dev?: boolean;
-  graphics?: 'gl' | 'vnc' | 'none';
-  harness?: string;
-  /** An existing home volume to reuse: the system disk can be rebuilt under it. Copies it. */
-  home?: string;
-  /** An existing home volume to attach where it already lives: no copy. */
-  homeRef?: string;
-}
+function preserveHomeVolume(source: string, destination: string): void {
+  if (fs.existsSync(destination)) {
+    if (!fs.lstatSync(destination).isDirectory()) throw new Error(`Home preservation destination is not a directory: ${destination}`);
+    if (fs.readdirSync(destination).length) throw new Error(`Refusing to overwrite non-empty home preservation destination: ${destination}`);
+  } else fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
 
-/** Create an agent's overlay, key and record. Shared by `create` and `start`. */
-export function createAgent(name: string, opts: CreateOptions) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-    jsonErr('Invalid name. Use alphanumeric, dash, underscore.');
+  verifyQcow(source);
+  const target = path.join(destination, 'home.qcow2');
+  const temporary = path.join(destination, `.home-${process.pid}-${Date.now()}.qcow2`);
+  fs.copyFileSync(source, temporary);
+  try {
+    const sourceDigest = sha256(source);
+    const copiedDigest = sha256(temporary);
+    if (sourceDigest !== copiedDigest) throw new Error('home volume SHA-256 differs between source and preserved copy');
+    fs.renameSync(temporary, target);
+    verifyQcow(target);
+    fs.writeFileSync(path.join(destination, 'SHA256SUMS'), `${copiedDigest}  home.qcow2\n`, { mode: 0o600 });
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
   }
-  if (agentExists(name)) jsonErr(`Agent '${name}' already exists.`);
-  if (!fs.existsSync(BASE_DISK)) {
-    jsonErr("No base image found. Run 'open-computer base fetch' first.");
-  }
-
-  const dir = agentDir(name);
-  const index = nextIndex();
-  fs.mkdirSync(dir, { recursive: true });
-
-  const harness = opts.harness ?? 'codex';
-  if (!HARNESS_NAMES.includes(harness)) {
-    jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
-  }
-
-  // A thin overlay on the golden image: each agent carries only its delta.
-  if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) {
-    jsonErr('qemu-img create failed (overlay not created).');
-  }
-  // The user's own volume. Reusing one is how a rebuilt system disk keeps the
-  // login, the workspace and the plugin: the blocks that belong to the system
-  // never touch this file.
-  const homeDisk = `${dir}/home.qcow2`;
-  if (opts.homeRef) {
-    // Attach a volume where it already lives: no copy, so a rebase costs a boot
-    // rather than 16 GB of writes. qemu's write lock keeps two running agents
-    // from sharing one, which is the safety a copy would have bought anyway.
-    if (!fs.existsSync(opts.homeRef)) jsonErr(`Home volume not found: ${opts.homeRef}`);
-  } else if (opts.home) {
-    if (!fs.existsSync(opts.home)) jsonErr(`Home volume not found: ${opts.home}`);
-    fs.copyFileSync(opts.home, homeDisk);
-  } else if (!fs.existsSync(homeDisk)) {
-    if (!qemuImgCreateHome(homeDisk, HOME_DISK_SIZE)) {
-      jsonErr('Could not create the home volume (qemu-img/mkfs failed).');
-    }
-  }
-
-  createAgentKey(dir);
-
-  let agent = writeAgentJson(name, index, harness);
-  if (opts.homeRef) {
-    agent = updateAgentJson(name, { home_disk: path.resolve(opts.homeRef) });
-  }
-  writeHarnessEnv(name, harness);
-  return agent;
 }
 
 export function registerAgentCommands(program: Command): void {
   program
-    .command('create <name> [flags...]')
-    .description('Create and start an agent (--no-start to skip boot)')
-    .option('--no-start', 'Create without starting')
+    .command('create <name>')
+    .description('Create a new instance (unloaded unless --load or --open is used)')
+    .option('-l, --load', 'Load after creation')
+    .option('-o, --open', 'Load and open after creation')
+    .addOption(new Option('--no-start', 'Legacy spelling for unloaded creation').hideHelp())
+    .option('-r, --recipe <path>', 'Create from an operational recipe directory')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
-    .option('--graphics <mode>', 'gl | vnc | none', 'gl')
+    .option('-g, --graphics <mode>', 'gl | vnc | none')
     .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'codex')
     .option('--home <path>', 'Copy an existing home volume into the new agent')
     .option('--home-ref <path>', 'Attach an existing home volume where it lives, without copying it')
-    .action((name: string, _flags: string[], opts: { start: boolean; dev?: boolean; graphics?: 'gl' | 'vnc' | 'none'; harness?: string; home?: string; homeRef?: string }) => {
-      const agent = createAgent(name, opts);
+    .action((name: string, opts: { load?: boolean; open?: boolean; recipe?: string; dev?: boolean; graphics?: Graphics; harness?: string; home?: string; homeRef?: string }) => {
+      if (opts.graphics && !['gl', 'vnc', 'none'].includes(opts.graphics)) jsonErr(`Unknown graphics mode '${opts.graphics}'. Choose gl, vnc or none.`);
+      if (opts.recipe && (opts.home || opts.homeRef)) jsonErr('Combining --recipe with an existing home volume is unsupported; choose one source of instance state.');
+      const agent = createAgent(name, { graphics: opts.graphics, harness: opts.harness, home: opts.home, homeRef: opts.homeRef });
       const { ssh_port, vnc_port, app_port } = agent;
       const desktop = `http://localhost:${app_port}`;
+      const requestedLoad = opts.load === true || opts.open === true;
 
-      if (!opts.start) {
+      if (opts.recipe) {
+        try {
+          installDirectory(opts.recipe, name, {
+            graphics: opts.graphics,
+            harness: opts.harness,
+            allowFreshExisting: true,
+          });
+        } catch (error) {
+          jsonErr(error instanceof Error ? error.message : String(error));
+        }
+        if (!requestedLoad) unloadAgent(name);
+      } else if (requestedLoad) {
+        if (!execUpCommand(name, { dev: opts.dev ?? false, graphics: opts.graphics })) {
+          jsonErr(`Could not load '${name}'.`);
+        }
+      }
+
+      if (!requestedLoad) {
         if (isJsonMode()) {
           jsonOk({ name, index: agent.index, ssh_port, vnc_port, app_port, desktop_url: desktop, started: false });
         } else {
@@ -124,15 +100,20 @@ export function registerAgentCommands(program: Command): void {
           info(`  SSH:      ssh -i ${agentKeyPath(name)} -p ${ssh_port} ${VM_USER}@localhost`);
           info(`  Desktop:  ${desktop}`);
           info('');
-          info(`Start with: open-computer up ${name}`);
+          info(`Load with: fauxmarchy load ${name}`);
         }
         return;
       }
 
-      const started = execUpCommand(name, { dev: opts.dev ?? false, graphics: opts.graphics ?? 'gl' });
+      const started = isRunning(pidfilePath(name));
+
+      if (opts.open) {
+        const launched = spawnSync(`${ROOT}/scripts/window.sh`, [name], { stdio: 'ignore' });
+        if (launched.status !== 0) jsonErr(`Could not open '${name}'. Use --browser with open or open the desktop URL directly.`);
+      }
 
       if (isJsonMode()) {
-        jsonOk({ name, index: agent.index, ssh_port, vnc_port, app_port, desktop_url: desktop, started });
+        jsonOk({ name, index: agent.index, ssh_port, vnc_port, app_port, desktop_url: desktop, loaded: started, opened: opts.open === true });
       } else {
         info(`Created agent '${name}':`);
         info(`  SSH:      ssh -i ${agentKeyPath(name)} -p ${ssh_port} ${VM_USER}@localhost`);
@@ -153,13 +134,13 @@ export function registerAgentCommands(program: Command): void {
       const target = name ?? existing[0] ?? 'agent';
       const creating = !agentExists(target);
       if (creating && existing.length > 0 && !name) {
-        jsonErr(`Agents exist (${existing.join(', ')}); pass a name: open-computer start ${existing[0]}`);
+        jsonErr(`Agents exist (${existing.join(', ')}); pass a name: fauxmarchy start ${existing[0]}`);
       }
-      if (creating) createAgent(target, { start: false, harness: opts.harness ?? 'codex' });
+      if (creating) createAgent(target, { harness: opts.harness ?? 'codex' });
 
       const data = readAgentJson(target);
       if (!isRunning(pidfilePath(target))) {
-        if (!execUpCommand(target, { dev: false, graphics: 'gl' })) {
+        if (!execUpCommand(target, { dev: false })) {
           jsonErr(`Could not start '${target}'.`);
         }
       }
@@ -185,6 +166,57 @@ export function registerAgentCommands(program: Command): void {
         info('  First run: open the desktop, Config → Log in to Codex, enter the code at');
         info('             https://auth.openai.com/codex/device — no API key needed.');
       }
+    });
+
+  program
+    .command('delete <name>')
+    .description('Delete an instance after verified preservation choices and confirmation')
+    .option('--export-recipe <path>', 'Preserve a verified operational recipe directory')
+    .option('--keep-home <path>', 'Preserve the home volume in a directory containing home.qcow2 and SHA256SUMS')
+    .action((name: string, opts: { exportRecipe?: string; keepHome?: string }) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      if (isJsonMode()) jsonErr('delete requires interactive preservation and final confirmation; use legacy destroy for machine-managed compatibility.');
+
+      const record = readAgentJson(name);
+      const sourceHome = record.home_disk && fs.existsSync(record.home_disk)
+        ? record.home_disk
+        : path.join(agentDir(name), 'home.qcow2');
+      let recipePath = opts.exportRecipe;
+      let homePath = opts.keepHome;
+      if (!recipePath && confirm('Export recipe?')) {
+        recipePath = readLine('Destination:', ' ').trim();
+        if (!recipePath) jsonErr('A recipe destination is required when preservation is selected.');
+      }
+      if (!homePath && confirm('Preserve home volume?')) {
+        homePath = readLine('Destination:', ' ').trim();
+        if (!homePath) jsonErr('A home preservation destination is required when preservation is selected.');
+      }
+      if (homePath && !fs.existsSync(sourceHome)) jsonErr(`Agent '${name}' has no separate home volume to preserve.`);
+      if (!confirm(`Delete instance '${name}'?`)) {
+        info('Operation cancelled. No changes made.');
+        return;
+      }
+
+      const status = inspectVm({ pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name) });
+      if (status.state === 'unknown') jsonErr(`Cannot delete '${name}' safely: ${status.detail}`);
+      try {
+        if (recipePath) {
+          if (!status || status.state !== 'running') throw new Error(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
+          setSshKey(agentKeyPath(name));
+          if (!syncStateTool(name)) throw new Error(`Could not deploy the current state tool into '${name}'.`);
+          exportOperationalDirectory(record, recipePath, true, name);
+          info(`Verified recipe preserved at ${recipePath}`);
+        }
+        if (status.state === 'running') unloadAgent(name);
+        if (homePath) {
+          preserveHomeVolume(sourceHome, homePath);
+          info(`Verified home volume preserved at ${homePath}`);
+        }
+        fs.rmSync(agentDir(name), { recursive: true, force: true });
+      } catch (error) {
+        jsonErr(error instanceof Error ? error.message : String(error));
+      }
+      info(`Deleted instance '${name}'.`);
     });
 
   program
@@ -230,8 +262,8 @@ export function registerAgentCommands(program: Command): void {
         } else if (!opts.force) {
           jsonErr(
             `Agent '${name}' has a home volume — its logins, files and plugin state live there.\n` +
-            `Keep it:    open-computer destroy ${name} --keep-home ./${name}-home.qcow2\n` +
-            `Delete it:  open-computer destroy ${name} --force`,
+            `Keep it:    fauxmarchy destroy ${name} --keep-home ./${name}-home.qcow2\n` +
+            `Delete it:  fauxmarchy destroy ${name} --force`,
           );
         }
       }
@@ -261,7 +293,7 @@ export function registerAgentCommands(program: Command): void {
         pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name),
       });
       if (vm.state === 'running' || vm.state === 'unknown') {
-        jsonErr(`Agent '${name}' is running. Stop it first: open-computer down ${name}`);
+        jsonErr(`Agent '${name}' is running. Stop it first: fauxmarchy unload ${name}`);
       }
       try {
         const renamed = renameAgent(name, newName);
@@ -305,6 +337,7 @@ export function registerAgentCommands(program: Command): void {
             status: vm.state,
             ...(vm.state === 'unknown' ? { lifecycle: vm.detail, disk_lock: vm.diskLock } : {}),
             harness: data.harness ?? 'pi',
+            graphics: data.graphics ?? 'gl',
             ssh_port: data.ssh_port,
             app_port: data.app_port,
             desktop_url: `http://localhost:${data.app_port}`,
@@ -318,16 +351,16 @@ export function registerAgentCommands(program: Command): void {
       }
 
       if (names.length === 0) {
-        info('No agents yet. Create one with: open-computer create <name>');
+        info('No agents yet. Create one with: fauxmarchy create <name>');
         return;
       }
 
-      const widths = { name: 16, status: 8, harness: 9, ssh: 8, app: 8, desktop: 26 };
-      const line = (cells: string[]) => cells
-        .map((c, i) => c.padEnd(Object.values(widths)[i]))
+      const widthsWithGraphics = { name: 16, status: 8, harness: 9, graphics: 8, ssh: 8, app: 8, desktop: 26 };
+      const lineWithGraphics = (cells: string[]) => cells
+        .map((c, i) => c.padEnd(Object.values(widthsWithGraphics)[i]))
         .join(' ');
-      console.log(line(['NAME', 'STATUS', 'HARNESS', 'SSH', 'APP', 'DESKTOP']) + ' CREATED');
-      console.log(line(['----', '------', '-------', '---', '---', '-------']) + ' -------');
+      console.log(lineWithGraphics(['NAME', 'STATUS', 'HARNESS', 'GRAPHICS', 'SSH', 'APP', 'DESKTOP']) + ' CREATED');
+      console.log(lineWithGraphics(['----', '------', '-------', '-------', '---', '---', '-------']) + ' -------');
 
       for (const entry of names) {
         const data = readAgentJson(entry);
@@ -335,10 +368,11 @@ export function registerAgentCommands(program: Command): void {
           pidFile: pidfilePath(entry), disk: data.disk, monitorSock: monitorSockPath(entry),
         });
         const status = vm.state;
-        console.log(line([
+        console.log(lineWithGraphics([
           data.name,
           status,
           data.harness ?? 'pi',
+          data.graphics ?? 'gl',
           `:${data.ssh_port}`,
           `:${data.app_port}`,
           `http://localhost:${data.app_port}`,

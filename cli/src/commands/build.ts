@@ -30,9 +30,9 @@ export const SUPPORTING_UTILS = [
   'html-to-markdown.js',
 ] as const;
 
-export function registerBuildCommand(program: Command): void {
-  program
-    .command('build')
+export function registerBuildCommand(program: Command, parent: Command = program, hidden = false): void {
+  parent
+    .command('build', { hidden })
     .description('Bundle services and bake them into the base image (production build)')
     .action(() => {
       const pf = basePidfile();
@@ -41,7 +41,7 @@ export function registerBuildCommand(program: Command): void {
         jsonErr(`Base image state is unresolved; refusing to rebuild: ${baseVm.detail}`);
       }
       if (baseVm.state === 'running') {
-        jsonErr('Base image is already running. Shut it down first (open-computer base down).');
+        jsonErr('Base image is already running. Shut it down first (fauxmarchy image unload).');
       }
 
       // Every agent overlay read-locks base.qcow2, so a bake cannot open it for
@@ -66,7 +66,7 @@ export function registerBuildCommand(program: Command): void {
         jsonErr(
           `Agents are running: ${runningAgents.join(', ')}.\n` +
           'Their disks are overlays on the base image, so it cannot be opened for writing.\n' +
-          `Stop them first: ${runningAgents.map((a) => `open-computer down ${a}`).join(' && ')}`,
+          `Stop them first: ${runningAgents.map((a) => `fauxmarchy unload ${a}`).join(' && ')}`,
         );
       }
 

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Cross-platform TypeScript CLI for open-computer VM management",
   "bin": {
+    "fauxmarchy": "./dist/fauxmarchy",
     "open-computer": "./dist/open-computer"
   },
   "scripts": {

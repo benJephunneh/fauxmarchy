@@ -5,7 +5,7 @@ import { Command } from 'commander';
 import { VM_USER, SETUP_DIR, SERVICE_DIR, BASE_DISK, BASE_DIR, RENDER_NODE, renderNodeAvailable, ROOT } from '../config.js';
 import {
   agentExists, readAgentJson, agentEnvPath, agentKeyPath, baseSignature,
-  pidfilePath, monitorSockPath,
+  pidfilePath, monitorSockPath, updateAgentJson,
 } from '../registry.js';
 import { mailKeySource, isPlausibleKey, installMailKeyCommand } from '../mailkey.js';
 import { vaultTokenSource, isPlausibleToken, installVaultTokenCommand } from '../vaultkey.js';
@@ -158,15 +158,16 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
       `Agent '${name}' was created against a different base image, and the base was rebuilt since.\n` +
       'Its system disk is an overlay of the old image, so it cannot boot against the new one.\n' +
       `Its home volume is unaffected. Rebuild the system disk around it:\n` +
-      `  open-computer destroy ${name} --keep-home ${keep}\n` +
-      `  open-computer create ${name} --home ${keep}`,
+      `  fauxmarchy destroy ${name} --keep-home ${keep}\n` +
+      `  fauxmarchy create ${name} --home ${keep}`,
     );
   }
   const { disk, ssh_port, vnc_display, app_port } = agent;
   // Agents created before the split have no home volume; attaching nothing is
   // correct for them, and their /home stays on the system disk.
   const homeDisk = agent.home_disk && fs.existsSync(agent.home_disk) ? agent.home_disk : undefined;
-  const graphics: Graphics = opts.graphics ?? 'gl';
+  const graphics: Graphics = opts.graphics ?? agent.graphics ?? 'gl';
+  if (agent.graphics !== graphics) updateAgentJson(name, { graphics });
 
   if (graphics === 'gl' && !renderNodeAvailable()) {
     jsonErr(
@@ -174,7 +175,7 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
       `Install a GPU driver with a render node, or pass --graphics vnc.`,
     );
   }
-  if (!fs.existsSync(BASE_DISK)) jsonErr("Base image missing. Run 'open-computer base fetch'.");
+  if (!fs.existsSync(BASE_DISK)) jsonErr("Base image missing. Run 'fauxmarchy image fetch'.");
 
   const pubkey = fs.readFileSync(`${agentKeyPath(name)}.pub`, 'utf8');
   const ok = startVm({
@@ -210,9 +211,55 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
   return ok;
 }
 
+/** Gracefully unload an agent and verify that the disk is no longer running. */
+export function unloadAgent(name: string): boolean {
+  if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+  useAgentKey(name);
+  const pf = pidfilePath(name);
+  const agent = readAgentJson(name);
+  const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
+  if (status.state !== 'running') {
+    if (status.state === 'unknown') jsonErr(`Cannot unload '${name}' safely: ${status.detail}`);
+    if (status.stalePidfile) fs.rmSync(pf, { force: true });
+    removeMonitorSock(monitorSockPath(name));
+    return false;
+  }
+  if (!waitForShutdown(pf, monitorSockPath(name), agent.ssh_port)) {
+    jsonErr(`Could not verify shutdown of '${name}'; tracking metadata was retained.`);
+  }
+  return true;
+}
+
 // ── Command registrations ────────────────────────────────────────────────────
 
 export function registerControlCommands(program: Command): void {
+  program
+    .command('load <name>')
+    .description('Load an existing instance without opening its desktop')
+    .option('--dev', 'Mount services/ via 9p (dev mode)')
+    .option('-g, --graphics <mode>', 'gl | vnc | none')
+    .action((name: string, opts: { dev?: boolean; graphics?: Graphics }) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      const agent = readAgentJson(name);
+      if (opts.graphics && !['gl', 'vnc', 'none'].includes(opts.graphics)) jsonErr(`Unknown graphics mode '${opts.graphics}'. Choose gl, vnc or none.`);
+      const saved = agent.graphics ?? 'gl';
+      const status = inspectVm({ pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name) });
+      if (status.state === 'unknown') jsonErr(`Cannot load '${name}' safely: ${status.detail}`);
+      if (status.state === 'running') {
+        if (opts.graphics && opts.graphics !== saved) {
+          jsonErr('Cannot change the graphics mode of a loaded instance. A change requires unloading and loading the instance again.');
+        }
+        if (isJsonMode()) jsonOk({ name, loaded: true, graphics: saved, unchanged: true });
+        else info(`'${name}' is already loaded (${saved}); no change made.`);
+        return;
+      }
+      const graphics = opts.graphics ?? saved;
+      if (agent.graphics !== graphics) updateAgentJson(name, { graphics });
+      if (!execUpCommand(name, { dev: opts.dev ?? false, graphics })) jsonErr(`Could not load '${name}'.`);
+      if (isJsonMode()) jsonOk({ name, loaded: true, graphics });
+      else info(`Loaded '${name}' using ${graphics}.`);
+    });
+
   program
     .command('open <name>')
     .description("Open an agent's desktop — its own window by default, a browser tab with --browser")
@@ -226,7 +273,7 @@ export function registerControlCommands(program: Command): void {
       // started first rather than left looking at a blank page.
       if (!isRunning(pidfilePath(name))) {
         if (!isJsonMode()) info(`Agent '${name}' is stopped — starting it first.`);
-        if (!execUpCommand(name, { dev: false, graphics: 'gl' })) {
+        if (!execUpCommand(name, { dev: false })) {
           jsonErr(`Could not start '${name}'.`);
         }
       }
@@ -356,18 +403,18 @@ export function registerControlCommands(program: Command): void {
     });
 
   program
-    .command('up <name>')
-    .description('Start an agent')
+    .command('up <name>', { hidden: true })
+    .description('Legacy alias for load')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
-    .option('--graphics <mode>', 'gl | vnc | none', 'gl')
+    .option('-g, --graphics <mode>', 'gl | vnc | none')
     .action((name: string, opts: { dev?: boolean; graphics?: Graphics }) => {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
       useAgentKey(name);
       const agent = readAgentJson(name);
-      const graphics: Graphics = opts.graphics ?? 'gl';
+      const graphics: Graphics | undefined = opts.graphics;
 
       if (!isJsonMode()) {
-        info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics}] ` +
+        info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics ?? agent.graphics ?? 'gl'}] ` +
           `(SSH :${agent.ssh_port}, Desktop http://localhost:${agent.app_port}) ===`);
       }
 
@@ -380,7 +427,7 @@ export function registerControlCommands(program: Command): void {
         jsonOk({
           name, ssh_port: agent.ssh_port, app_port: agent.app_port,
           desktop_url: `http://localhost:${agent.app_port}`,
-          dev: opts.dev ?? false, graphics,
+          dev: opts.dev ?? false, graphics: graphics ?? agent.graphics ?? 'gl',
           ...(pid !== null ? { pid } : {}),
         });
       } else if (!ok) {
@@ -389,31 +436,22 @@ export function registerControlCommands(program: Command): void {
     });
 
   program
-    .command('down <name>')
-    .description('Graceful shutdown')
+    .command('unload <name>')
+    .description('Gracefully unload an instance while preserving its data')
     .action((name: string) => {
-      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
-      useAgentKey(name);
+      const wasRunning = unloadAgent(name);
+      if (isJsonMode()) jsonOk({ name, was_running: wasRunning });
+      else info(wasRunning ? `Unloaded '${name}'.` : `Agent '${name}' is already unloaded.`);
+    });
 
-      const pf = pidfilePath(name);
-      const { ssh_port } = readAgentJson(name);
-      const agent = readAgentJson(name);
-      const status = inspectVm({ pidFile: pf, disk: agent.disk, monitorSock: monitorSockPath(name) });
-
-      if (status.state !== 'running') {
-        if (status.state === 'unknown') {
-          jsonErr(`Cannot shut down '${name}' safely: ${status.detail}`);
-        }
-        if (status.stalePidfile) fs.rmSync(pf, { force: true });
-        if (isJsonMode()) jsonOk({ name, was_running: false });
-        else info(`Agent '${name}' is not running.`);
-        return;
-      }
-
-      if (!waitForShutdown(pf, monitorSockPath(name), ssh_port)) {
-        jsonErr(`Could not verify shutdown of '${name}'; tracking metadata was retained.`);
-      }
-      if (isJsonMode()) jsonOk({ name, was_running: true });
+  // Legacy plugin/script compatibility. The canonical name is unload.
+  program
+    .command('down <name>', { hidden: true })
+    .description('Legacy alias for unload')
+    .action((name: string) => {
+      const wasRunning = unloadAgent(name);
+      if (isJsonMode()) jsonOk({ name, was_running: wasRunning });
+      else info(wasRunning ? `Unloaded '${name}'.` : `Agent '${name}' is already unloaded.`);
     });
 
   program
@@ -444,8 +482,8 @@ export function registerControlCommands(program: Command): void {
     });
 
   program
-    .command('restart <name>')
-    .description('Restart the open-computer service inside the agent')
+    .command('restart <name>', { hidden: true })
+    .description('Legacy alias for service restart')
     .action((name: string) => {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
       useAgentKey(name);
@@ -457,6 +495,22 @@ export function registerControlCommands(program: Command): void {
       restartServiceInVm(name);
 
       if (isJsonMode()) jsonOk({ name });
+      else info('Service restarted.');
+    });
+
+  program
+    .command('service')
+    .description('Manage internal instance services')
+    .command('restart <name>')
+    .description('Restart the Fauxmarchy interface service inside an instance')
+    .action((name: string) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+      useAgentKey(name);
+      if (!isRunning(pidfilePath(name))) jsonErr(`Agent '${name}' is not loaded.`);
+      if (!isJsonMode()) info(`Restarting Fauxmarchy service on '${name}'...`);
+      syncAgentEnv(name);
+      restartServiceInVm(name);
+      if (isJsonMode()) jsonOk({ name, service: 'interface', restarted: true });
       else info('Service restarted.');
     });
 
@@ -523,11 +577,13 @@ export function registerControlCommands(program: Command): void {
             lifecycle: status.detail,
             ssh_port: agent.ssh_port, app_port: agent.app_port,
             desktop_url: `http://localhost:${agent.app_port}`,
+            graphics: agent.graphics ?? 'gl',
           });
         } else {
           info(`Agent '${name}' is running (pid ${pid}).`);
           info(`  SSH:      localhost:${agent.ssh_port}`);
           info(`  Desktop:  http://localhost:${agent.app_port}`);
+          info(`  Graphics: ${agent.graphics ?? 'gl'}`);
         }
       } else if (status.state === 'unknown') {
         if (isJsonMode()) {
@@ -535,6 +591,7 @@ export function registerControlCommands(program: Command): void {
             name, status: 'unknown', lifecycle: status.detail,
             disk_lock: status.diskLock,
             ssh_port: agent.ssh_port, app_port: agent.app_port,
+            graphics: agent.graphics ?? 'gl',
           });
         } else {
           info(`Agent '${name}' state is unresolved: ${status.detail}`);
@@ -543,7 +600,7 @@ export function registerControlCommands(program: Command): void {
         if (status.stalePidfile) fs.rmSync(pf, { force: true });
         removeMonitorSock(monitorSockPath(name));
         if (isJsonMode()) {
-          jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port });
+          jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port, graphics: agent.graphics ?? 'gl' });
         } else {
           info(`Agent '${name}' is stopped.`);
         }

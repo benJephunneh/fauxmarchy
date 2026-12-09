@@ -3,12 +3,15 @@ import * as path from 'path';
 import {
   AGENTS_DIR, BASE_DIR, BASE_DISK, SSH_PORT_BASE, VNC_DISPLAY_BASE, APP_PORT_BASE,
 } from './config.js';
+import type { Graphics } from './vm.js';
 
 export interface AgentJson {
   name: string;
   index: number;
   /** Main-session harness: pi (default), hermes, or omarchy. */
   harness?: string;
+  /** Saved QEMU/display mode used when the instance is loaded or opened. */
+  graphics?: Graphics;
   ssh_port: number;
   vnc_display: number;
   vnc_port: number;
@@ -162,12 +165,13 @@ export function nextIndex(): number {
   return max + 1;
 }
 
-export function writeAgentJson(name: string, index: number, harness = 'pi'): AgentJson {
+export function writeAgentJson(name: string, index: number, harness = 'pi', graphics: Graphics = 'gl'): AgentJson {
   const dir = agentDir(name);
   const agent: AgentJson = {
     name,
     index,
     harness,
+    graphics,
     ssh_port: SSH_PORT_BASE + index,
     vnc_display: VNC_DISPLAY_BASE + index,
     vnc_port: 5900 + VNC_DISPLAY_BASE + index,

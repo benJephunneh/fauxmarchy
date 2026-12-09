@@ -43,6 +43,7 @@ test('retargetAgentJson: paths follow the directory, the name follows it too', (
     vnc_display: 12,
     vnc_port: 5912,
     app_port: 9802,
+    graphics: 'vnc',
     disk: '/a/agent/disk.qcow2',
     home_disk: '/a/agent/home.qcow2',
     ssh_key: '/a/agent/id_ed25519',
@@ -60,6 +61,7 @@ test('retargetAgentJson: paths follow the directory, the name follows it too', (
   assert.equal(after.index, 2);
   assert.equal(after.app_port, 9802);
   assert.equal(after.ssh_port, 2224);
+  assert.equal(after.graphics, 'vnc', 'the saved graphics preference follows the instance');
 });
 
 test('retargetAgentJson: an agent from before the home split keeps no home path', () => {

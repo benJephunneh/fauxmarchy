@@ -6,9 +6,10 @@ import { Command } from 'commander';
 import { VM_USER } from '../config.js';
 import { agentExists, agentKeyPath, readAgentJson } from '../registry.js';
 import { isJsonMode, jsonErr, jsonOk, info } from '../output.js';
+import { requireConfirmation } from '../confirm.js';
 import { setSshKey, sshOpts, waitForSsh } from '../ssh.js';
 import { packRecipeDirectory, readDirectoryRecipe, verifyRecipeArchive, type RecipeManifest } from '../recipe-format.js';
-import { installDirectory } from './install.js';
+import { installDirectory, verifyDirectory } from './install.js';
 import { syncStateTool } from './control.js';
 
 function prepare(name: string): ReturnType<typeof readAgentJson> {
@@ -64,7 +65,7 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
+export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
   let existing: RecipeManifest | undefined;
   if (fs.existsSync(destination)) {
     if (!fs.lstatSync(destination).isDirectory()) jsonErr(`Recipe destination is not a directory: ${destination}`);
@@ -119,6 +120,31 @@ function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, des
   }
 }
 
+function confirmMutation(question: string, yes: boolean): void {
+  if (isJsonMode() && !yes) jsonErr(`${question} Use --yes for non-interactive operation.`);
+  requireConfirmation(question, yes);
+}
+
+function recipeDiff(name: string, file: string): void {
+  const agent = prepare(name);
+  let local: { path: string; manifest: RecipeManifest; cleanup: () => void };
+  try { local = localRecipeArchive(file); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+  const input = fs.openSync(local!.path, 'r');
+  try {
+    const result = spawnSync('ssh', sshArgs(agent, `oc-state recipe diff${isJsonMode() ? ' --json' : ''}`), {
+      stdio: [input, 'pipe', 'pipe'], encoding: 'utf8',
+    });
+    if ((result.status ?? 1) !== 0) jsonErr(`Could not compare recipe with '${name}': ${String(result.stderr || result.stdout || '').trim()}`);
+    const output = String(result.stdout || '').trim();
+    if (isJsonMode()) {
+      try { jsonOk(JSON.parse(output)); } catch { jsonErr(`Recipe diff in '${name}' did not return JSON.`); }
+    } else if (output) info(output);
+  } finally {
+    fs.closeSync(input);
+    local!.cleanup();
+  }
+}
+
 function importRemote(agent: ReturnType<typeof readAgentJson>, command: 'install' | 'update', recipePath: string): { status: number; output: string } {
   if (!fs.existsSync(recipePath) || !fs.lstatSync(recipePath).isFile()) jsonErr(`Recipe archive not found: ${recipePath}`);
   const input = fs.openSync(recipePath, 'r');
@@ -148,9 +174,9 @@ function localRecipeArchive(file: string): { path: string; manifest: RecipeManif
 }
 
 export function registerRecipeCommand(program: Command): void {
-  const recipe = program.command('recipe').description('Shareable agent recipe operations (separate from private state archives)');
+  const recipe = program.command('recipe').description('Export, apply, check, compare and update shareable recipes');
 
-  recipe.command('init <name> <destination>')
+  recipe.command('init <name> <destination>', { hidden: true })
     .description('Initialize an operational recipe directory from the installed recipe')
     .action((name: string, destination: string) => {
       if (isJsonMode()) jsonErr('recipe init creates a directory and cannot use --json');
@@ -167,9 +193,13 @@ export function registerRecipeCommand(program: Command): void {
     });
 
   recipe.command('export <name> [destination]')
-    .description('Export an operational recipe directory, or a legacy v1 archive when a .tar.zst path is used')
-    .action((name: string, destination?: string) => {
+    .description('Export or revise an operational recipe directory')
+    .option('-y, --yes', 'Skip the confirmation when revising an existing recipe')
+    .action((name: string, destination: string | undefined, opts: { yes?: boolean }) => {
       if (isJsonMode()) jsonErr('recipe export is a binary stream and cannot use --json');
+      if (destination && !destination.endsWith('.tar.zst') && fs.existsSync(destination) && fs.lstatSync(destination).isDirectory() && fs.readdirSync(destination).length) {
+        confirmMutation(`Revise recipe '${destination}'?`, opts.yes === true);
+      }
       const agent = prepare(name);
       if (destination && !destination.endsWith('.tar.zst')) {
         if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
@@ -179,13 +209,34 @@ export function registerRecipeCommand(program: Command): void {
       }
       const status = exportRemote(agent, destination);
       if (status !== 0) jsonErr(`Could not export recipe from '${name}'.`);
+  });
+
+  recipe.command('apply <file> <name>')
+    .description('Apply an owned operational recipe to an existing instance')
+    .option('-y, --yes', 'Skip the confirmation before changing existing work')
+    .action((file: string, name: string, opts: { yes?: boolean }) => {
+      if (!agentExists(name)) jsonErr(`Agent '${name}' not found; recipe apply never creates instances.`);
+      let manifest: RecipeManifest;
+      try {
+        if (!fs.existsSync(file) || !fs.lstatSync(file).isDirectory()) jsonErr('recipe apply requires a version 2 operational recipe directory');
+        manifest = readDirectoryRecipe(file);
+      } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+      confirmMutation(`Apply recipe '${manifest!.name}' to '${name}'?`, opts.yes === true);
+      try {
+        installDirectory(file, name, { createIfMissing: false });
+      } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
     });
 
-  for (const command of ['install', 'update'] as const) {
-    recipe.command(`${command} <name> <file>`)
-      .description(command === 'install'
-        ? 'Install a recipe into a fresh or baseline-only agent'
-        : 'Update an agent from a recipe while preserving personal state')
+  recipe.command('check <file> [name]')
+    .description('Check recipe integrity, and optionally installed functionality')
+    .action((file: string, name?: string) => {
+      try { verifyDirectory(file, name); }
+      catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+    });
+
+  for (const command of ['install'] as const) {
+    recipe.command(`${command} <name> <file>`, { hidden: true })
+      .description('Legacy archive recipe install')
       .action((name: string, file: string) => {
         let manifest: RecipeManifest;
         try { manifest = fs.existsSync(file) && fs.lstatSync(file).isDirectory() ? readDirectoryRecipe(file) : verifyRecipeArchive(file); }
@@ -206,8 +257,8 @@ export function registerRecipeCommand(program: Command): void {
       });
   }
 
-  recipe.command('verify <file>')
-    .description('Validate recipe structure, artifact digests, and credential boundaries locally')
+  recipe.command('verify <file>', { hidden: true })
+    .description('Legacy recipe integrity check')
     .action((file: string) => {
       try {
         if (fs.existsSync(file) && fs.lstatSync(file).isDirectory()) {
@@ -224,25 +275,34 @@ export function registerRecipeCommand(program: Command): void {
       }
     });
 
-  recipe.command('diff <name> <file>')
-    .description('Compare a recipe with the agent’s installed shareable state')
-    .action((name: string, file: string) => {
-      const agent = prepare(name);
-      let local: { path: string; manifest: RecipeManifest; cleanup: () => void };
-      try { local = localRecipeArchive(file); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
-      const input = fs.openSync(local!.path, 'r');
-      try {
-        const result = spawnSync('ssh', sshArgs(agent, `oc-state recipe diff${isJsonMode() ? ' --json' : ''}`), {
-          stdio: [input, 'pipe', 'pipe'], encoding: 'utf8',
-        });
-        if ((result.status ?? 1) !== 0) jsonErr(`Could not compare recipe with '${name}': ${String(result.stderr || result.stdout || '').trim()}`);
-        const output = String(result.stdout || '').trim();
-        if (isJsonMode()) {
-          try { jsonOk(JSON.parse(output)); } catch { jsonErr(`Recipe diff in '${name}' did not return JSON.`); }
-        } else if (output) info(output);
-      } finally {
-        fs.closeSync(input);
-        local!.cleanup();
+  recipe.command('diff <file> <name>')
+    .description('Compare an operational recipe with an existing instance')
+    .option('--legacy', 'Interpret arguments as the old NAME FILE order')
+    .action((file: string, name: string, opts: { legacy?: boolean }) => {
+      // The explicit flag is the supported compatibility boundary. For old
+      // callers that cannot add it, a known first agent is unambiguous and is
+      // accepted as the historical order without guessing arbitrary paths.
+      if (opts.legacy || (agentExists(file) && !agentExists(name))) recipeDiff(file, name);
+      else recipeDiff(name, file);
+    });
+
+  recipe.command('update <path> [legacyFile]')
+    .description('Check for newer dependency versions (source-aware updates deferred)')
+    .option('-a, --apply', 'Accept proposed updates individually')
+    .option('-A, --apply-all', 'Accept the whole compatible update plan')
+    .action((recipePath: string, legacyFile: string | undefined, opts: { apply?: boolean; applyAll?: boolean }) => {
+      if (opts.apply && opts.applyAll) jsonErr('recipe update options -a and -A are mutually exclusive.');
+      if (legacyFile) {
+        const name = recipePath;
+        const file = legacyFile;
+        if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
+        const agent = prepare(name);
+        const result = importRemote(agent, 'update', file);
+        if (result.status !== 0) jsonErr(`Could not update recipe into '${name}': ${result.output.trim()}`);
+        if (isJsonMode()) jsonOk({ name, recipe: 'updated', legacy: true });
+        else info(`Updated legacy recipe in '${name}'.`);
+        return;
       }
+      jsonErr('Source-aware recipe dependency updates are not implemented yet; no changes made.');
     });
 }

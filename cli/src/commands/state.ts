@@ -24,7 +24,7 @@ function streamRemote(agent: ReturnType<typeof readAgentJson>, command: string, 
 }
 
 export function registerStateCommand(program: Command): void {
-  const state = program.command('state').description('Portable agent-state manifest operations');
+  const state = program.command('state', { hidden: true }).description('Legacy private state archive operations');
 
   state
     .command('export <name>')

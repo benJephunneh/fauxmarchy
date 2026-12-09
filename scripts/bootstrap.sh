@@ -41,6 +41,7 @@ say ""
 say "=== Building the CLI ==="
 (cd cli && npm run build --silent)
 chmod +x cli/dist/open-computer
+chmod +x cli/dist/fauxmarchy
 
 say ""
 say "Ready. Next:"

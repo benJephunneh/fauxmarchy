@@ -188,7 +188,7 @@ export function provisionBaseImage(): void {
   ensureBaseKey();
   info('=== Provisioning base image ===');
   if (!waitForSsh(BASE_SSH_PORT, VM_USER, 60, 3)) {
-    jsonErr('SSH not reachable. Is the base image running? Try: open-computer base up');
+    jsonErr('SSH not reachable. Is the base image running? Try: fauxmarchy image load');
   }
   info('  Copying provisioning files...');
   scpTo(BASE_SSH_PORT, VM_USER, path.join(SETUP_DIR, 'provision.sh'), '/tmp/provision.sh');
@@ -213,8 +213,8 @@ export function provisionBaseImage(): void {
   else info('Provisioning complete.');
 }
 
-export function registerBaseCommand(program: Command): void {
-  const base = program.command('base').description('Golden image management');
+export function registerBaseCommand(program: Command): Command {
+  const base = program.command('image').alias('base').description('Image management');
 
   // Downloading the published preinstalled qcow2 replaces upstream's
   // "boot an ISO and click through the installer in VNC" step entirely.
@@ -227,12 +227,13 @@ export function registerBaseCommand(program: Command): void {
     .action((opts: FetchImageOptions) => fetchBaseImage(opts));
 
   base
-    .command('up')
+    .command('load')
+    .alias('up')
     .description('Start the base image for provisioning')
     .option('--graphics <mode>', 'gl | vnc | none', 'gl')
     .action((opts: { graphics: 'gl' | 'vnc' | 'none' }) => {
       ensureBaseKey();
-      if (!fs.existsSync(BASE_DISK)) jsonErr("No base image. Run 'open-computer base fetch' first.");
+      if (!fs.existsSync(BASE_DISK)) jsonErr("No base image. Run 'fauxmarchy image fetch' first.");
       if (!kernelFilesPresent()) jsonErr(`Kernel files missing in ${UNPACKED_DIR}.`);
       if (opts.graphics === 'gl' && !renderNodeAvailable()) {
         jsonErr(`no render node at ${RENDER_NODE}; Hyprland needs virgl. Use --graphics vnc only if you know the guest is fine without a desktop.`);
@@ -318,7 +319,8 @@ export function registerBaseCommand(program: Command): void {
     });
 
   base
-    .command('down')
+    .command('unload')
+    .alias('down')
     .description('Shut down the base image gracefully')
     .action(() => {
       ensureBaseKey();
@@ -386,7 +388,9 @@ export function registerBaseCommand(program: Command): void {
         const m = manifest as { version?: string; omarchy_version?: string; image_bytes?: number };
         info(`  Omarchy ${m.version} (${m.omarchy_version}), ${formatBytes(m.image_bytes ?? 0)}`);
       } else {
-        info('  No manifest — run: open-computer base fetch');
+        info('  No manifest — run: fauxmarchy image fetch');
       }
     });
+
+  return base;
 }
