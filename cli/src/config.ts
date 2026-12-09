@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
+import { fauxmarchyEnv } from './identity.js';
 
 // This fork targets one thing: an Omarchy guest on a Linux/KVM host. The
 // upstream matrix (macOS HVF, Windows WHPX, aarch64 guests, EFI pflash, a
@@ -10,11 +11,11 @@ export const ROOT = path.resolve(__dirname, '..', '..');
 // ── Where the golden image and the agent overlays live ───────────────────────
 
 export const BASE_DIR =
-  process.env.OPEN_COMPUTER_BASE_DIR ?? path.join(ROOT, 'master', 'base_image');
+  fauxmarchyEnv('BASE_DIR') ?? path.join(ROOT, 'master', 'base_image');
 export const UNPACKED_DIR =
-  process.env.OPEN_COMPUTER_UNPACKED_DIR ?? path.join(ROOT, 'master', 'unpacked');
+  fauxmarchyEnv('UNPACKED_DIR') ?? path.join(ROOT, 'master', 'unpacked');
 export const AGENTS_DIR =
-  process.env.OPEN_COMPUTER_AGENTS_DIR ?? path.join(ROOT, 'agents');
+  fauxmarchyEnv('AGENTS_DIR') ?? path.join(ROOT, 'agents');
 
 export const SETUP_DIR = path.join(ROOT, 'master', 'setup');
 export const SERVICE_DIR = path.join(ROOT, 'services');
@@ -23,7 +24,7 @@ export const BASE_DISK = path.join(BASE_DIR, 'base.qcow2');
 
 // The agent's own volume: /home lives here, so a rebake can replace the system
 // disk underneath it without taking the login or the files with it.
-export const HOME_DISK_SIZE = process.env.OPEN_COMPUTER_HOME_DISK_SIZE ?? '16G';
+export const HOME_DISK_SIZE = fauxmarchyEnv('HOME_DISK_SIZE') ?? '16G';
 export const HOME_DISK_LABEL = 'oc-home';
 /** Records what was downloaded: version, sha256, and the unpacked kernel files. */
 export const BASE_MANIFEST = path.join(BASE_DIR, 'base.json');
@@ -35,7 +36,7 @@ export const KERNEL_FILES = ['vmlinuz', 'initrd', 'cmdline'] as const;
 // `unpacked/` folder holding the kernel, initramfs and cmdline that image
 // boots with. Downloading that beats installing the ISO through a VNC console.
 
-export const OMARCHY_CHANNEL = process.env.OPEN_COMPUTER_CHANNEL ?? 'stable';
+export const OMARCHY_CHANNEL = fauxmarchyEnv('CHANNEL') ?? 'stable';
 export const OMARCHY_MANIFEST_URL =
   `https://nightly.omarchy.org/${OMARCHY_CHANNEL}/latest.json`;
 
@@ -68,7 +69,7 @@ export const APP_PORT_BASE = 9800;
 
 /**
  * Extra guest ports to expose on host loopback, from
- * `OPEN_COMPUTER_FORWARDS="<hostPort>:<guestPort>,..."` — e.g. `3000:3000` to
+ * `FAUXMARCHY_FORWARDS="<hostPort>:<guestPort>,..."` — e.g. `3000:3000` to
  * reach a dev server running inside the guest. Same mechanism as the SSH and
  * desktop forwards below (QEMU user-networking hostfwd, bound to 127.0.0.1);
  * this knob exists so a guest service can be reached without an SSH tunnel.
@@ -84,18 +85,18 @@ export function parseForwards(raw: string | undefined): Array<{ host: number; gu
     const match = /^(\d{1,5}):(\d{1,5})$/.exec(entry.trim());
     if (match === null) {
       if (entry.trim() !== '') {
-        console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (expected <hostPort>:<guestPort>)`);
+        console.warn(`FAUXMARCHY_FORWARDS: ignoring "${entry.trim()}" (expected <hostPort>:<guestPort>)`);
       }
       continue;
     }
     const host = Number(match[1]);
     const guest = Number(match[2]);
     if (host < 1 || host > 65535 || guest < 1 || guest > 65535) {
-      console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (ports must be 1-65535)`);
+      console.warn(`FAUXMARCHY_FORWARDS: ignoring "${entry.trim()}" (ports must be 1-65535)`);
       continue;
     }
     if (taken.has(host)) {
-      console.warn(`OPEN_COMPUTER_FORWARDS: ignoring "${entry.trim()}" (host port ${host} already forwarded)`);
+      console.warn(`FAUXMARCHY_FORWARDS: ignoring "${entry.trim()}" (host port ${host} already forwarded)`);
       continue;
     }
     taken.add(host);
@@ -104,14 +105,14 @@ export function parseForwards(raw: string | undefined): Array<{ host: number; gu
   return forwards;
 }
 
-export const EXTRA_FORWARDS = parseForwards(process.env.OPEN_COMPUTER_FORWARDS);
+export const EXTRA_FORWARDS = parseForwards(fauxmarchyEnv('FORWARDS'));
 
 // ── Graphics ─────────────────────────────────────────────────────────────────
 // virgl is mandatory for a working Hyprland guest: plain virtio-gpu scans out
 // black and deadlocks wlr-screencopy. Failing loudly beats a black desktop.
 
 export const RENDER_NODE =
-  process.env.OPEN_COMPUTER_RENDER_NODE ?? '/dev/dri/renderD128';
+  fauxmarchyEnv('RENDER_NODE') ?? '/dev/dri/renderD128';
 
 export function renderNodeAvailable(node: string = RENDER_NODE): boolean {
   return fs.existsSync(node);

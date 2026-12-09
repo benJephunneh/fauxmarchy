@@ -29,7 +29,7 @@ export interface AgentJson {
   created: string;
 }
 
-/** Names become directory names, ssh labels and `open-computer <verb> <name>`. */
+/** Names become directory names, ssh labels and `fauxmarchy <verb> <name>`. */
 export const AGENT_NAME = /^[a-zA-Z0-9_-]+$/;
 
 export function agentDir(name: string, base: string = AGENTS_DIR): string {

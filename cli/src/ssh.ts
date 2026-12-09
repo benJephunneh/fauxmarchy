@@ -1,4 +1,5 @@
 import { spawnSync, spawn } from 'child_process';
+import { fauxmarchyEnv } from './identity.js';
 
 // Every connection into a guest uses the per-agent key injected at boot. There
 // are no passwords anywhere, so BatchMode is on: a missing key fails fast
@@ -17,8 +18,9 @@ export function sshKeyArgs(): string[] {
 // Built per call, never captured at import time: the key is set after the
 // module loads, so a module-level constant would freeze an empty key list.
 export function sshOpts(): string[] {
+  const config = fauxmarchyEnv('SSH_CONFIG');
   return [
-    ...(process.env.OPEN_COMPUTER_SSH_CONFIG ? ['-F', process.env.OPEN_COMPUTER_SSH_CONFIG] : []),
+    ...(config ? ['-F', config] : []),
     ...sshKeyArgs(),
     '-o', 'StrictHostKeyChecking=no',
     '-o', 'UserKnownHostsFile=/dev/null',

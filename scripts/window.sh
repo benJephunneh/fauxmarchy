@@ -12,7 +12,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AGENTS_DIR="${OPEN_COMPUTER_AGENTS_DIR:-$ROOT/agents}"
+AGENTS_DIR="${FAUXMARCHY_AGENTS_DIR-${OPEN_COMPUTER_AGENTS_DIR-$ROOT/agents}}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/fauxmarchy"
 BROWSER="${FAUXMARCHY_BROWSER:-chromium}"
 SIZE="${FAUXMARCHY_SIZE:-1400,900}"
@@ -71,7 +71,7 @@ done
 # NOT `exit 0` inside the loop: that ends the whole script on the success path,
 # which is why the window stopped appearing and callers fell back to a tab.
 if [ "$ready" -ne 1 ]; then
-  echo "$AGENT is not answering on $URL after 25s — start it with: ./open-computer up $AGENT" >&2
+  echo "$AGENT is not answering on $URL after 25s — start it with: ./fauxmarchy load $AGENT" >&2
   exit 1
 fi
 

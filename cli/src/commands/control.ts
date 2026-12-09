@@ -92,7 +92,7 @@ function injectMailKey(name: string): void {
   if (!source) {
     if (!isJsonMode()) {
       process.stderr.write(
-        '  Mail: no credential on this host (set OPEN_COMPUTER_AGENTMAIL_KEY or place ~/.agentmail.key).\n' +
+        '  Mail: no credential on this host (set FAUXMARCHY_AGENTMAIL_KEY or place ~/.agentmail.key).\n' +
         '        The inbox watcher will report that it cannot read its configuration.\n',
       );
     }
@@ -519,7 +519,7 @@ export function registerControlCommands(program: Command): void {
       useAgentKey(name);
 
       if (!isRunning(pidfilePath(name))) jsonErr(`Agent '${name}' is not running.`);
-      if (!isJsonMode()) info(`Restarting open-computer service on '${name}'...`);
+      if (!isJsonMode()) info(`Restarting Fauxmarchy interface service on '${name}'...`);
 
       syncAgentEnv(name);
       restartServiceInVm(name);

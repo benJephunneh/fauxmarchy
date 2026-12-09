@@ -14,6 +14,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { fauxmarchyEnv } from './identity.js';
 
 /** Where a running guest reads it. tmpfs: gone when the machine stops. */
 export const MAIL_KEY_GUEST_PATH = '/run/fauxmarchy/agentmail.key';
@@ -22,7 +23,7 @@ export const MAIL_KEY_GUEST_PATH = '/run/fauxmarchy/agentmail.key';
 export const MAIL_KEY_LEGACY_PATH = '/etc/fauxmarchy/agentmail.key';
 
 export function mailKeySource(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string | null {
-  const explicit = (env.OPEN_COMPUTER_AGENTMAIL_KEY || '').trim();
+  const explicit = (fauxmarchyEnv('AGENTMAIL_KEY', env) || '').trim();
   if (explicit) return explicit;
   const conventional = path.join(home, '.agentmail.key');
   return fs.existsSync(conventional) ? conventional : null;
