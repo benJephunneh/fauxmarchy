@@ -1,7 +1,4 @@
-# Fauxmarchy
-
-> The revised Fauxmarchy CLI is available in this development branch. The
-> transition guide records legacy compatibility and deferred capabilities.
+# ![Fauxmarchy](services/public/fauxmarchy-wordmark.png)
 
 **Give your agent a computer of its own, without giving it yours.**
 
