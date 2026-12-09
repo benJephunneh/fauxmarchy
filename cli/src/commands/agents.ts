@@ -303,55 +303,65 @@ export function registerAgentCommands(program: Command): void {
     .action((name: string, opts: { keepHome?: string; force?: boolean }) => {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
 
-      const record = readAgentJson(name);
-      const pf = pidfilePath(name);
-      const vm = inspectVm({ disk: record.disk, pidFile: pf, monitorSock: monitorSockPath(name) });
-      if (vm.state === 'unknown') {
-        jsonErr(`Cannot destroy '${name}' safely: ${vm.detail}`);
-      }
-      if (vm.state === 'running') {
-        if (!isJsonMode()) info(`Agent '${name}' is running — killing it first...`);
-        if (!killPid(pf, record.disk, monitorSockPath(name))) {
-          jsonErr(`Could not verify termination of '${name}'; its volumes were left in place.`);
+      const release = acquireVmOperationLock(pidfilePath(name));
+      if (!release) jsonErr(`Cannot destroy '${name}' safely: another lifecycle operation is in progress or unresolved.`);
+      let failure: unknown;
+      try {
+        const record = readAgentJson(name);
+        const pf = pidfilePath(name);
+        const vm = inspectVm({ disk: record.disk, pidFile: pf, monitorSock: monitorSockPath(name) });
+        if (vm.state === 'unknown') {
+          throw new Error(`Cannot destroy '${name}' safely: ${vm.detail}`);
         }
-        removeMonitorSock(monitorSockPath(name));
-      } else if (vm.stalePidfile) {
-        fs.rmSync(pf, { force: true });
-      }
-
-      // The home volume is the only copy of what the agent authenticated into
-      // and wrote. Deleting it by accident costs a login and every file, so it
-      // takes an explicit choice rather than sharing a flag with "remove disk".
-      const home = `${agentDir(name)}/home.qcow2`;
-      if (fs.existsSync(home)) {
-        if (opts.keepHome) {
-          fs.mkdirSync(path.dirname(opts.keepHome), { recursive: true });
-          try {
-            // Move, not copy: the agent is going away, so a rename is both
-            // correct and instant. A cross-device destination falls back to a
-            // copy, which the directory removal below then cleans up.
-            fs.renameSync(home, opts.keepHome);
-          } catch {
-            fs.copyFileSync(home, opts.keepHome);
+        if (vm.state === 'running') {
+          if (!isJsonMode()) info(`Agent '${name}' is running — killing it first...`);
+          if (!killPid(pf, record.disk, monitorSockPath(name))) {
+            throw new Error(`Could not verify termination of '${name}'; its volumes were left in place.`);
           }
-          if (!isJsonMode()) info(`Home volume kept at ${opts.keepHome}`);
-        } else if (!opts.force) {
-          jsonErr(
-            `Agent '${name}' has a home volume — its logins, files and plugin state live there.\n` +
-            `Keep it:    fauxmarchy destroy ${name} --keep-home ./${name}-home.qcow2\n` +
-            `Delete it:  fauxmarchy destroy ${name} --force`,
-          );
+          removeMonitorSock(monitorSockPath(name));
+        } else if (vm.stalePidfile) {
+          fs.rmSync(pf, { force: true });
         }
-      }
 
-      // A volume attached with --home-ref lives outside the agent directory.
-      // Destroying the agent must not touch it, and must say so — otherwise
-      // "destroyed" reads as "and its disks".
-      if (record.home_disk && !path.resolve(record.home_disk).startsWith(agentDir(name) + path.sep)) {
-        if (!isJsonMode()) info(`Home volume left in place: ${record.home_disk}`);
-      }
+        // The home volume is the only copy of what the agent authenticated into
+        // and wrote. Deleting it by accident costs a login and every file, so it
+        // takes an explicit choice rather than sharing a flag with "remove disk".
+        const home = `${agentDir(name)}/home.qcow2`;
+        if (fs.existsSync(home)) {
+          if (opts.keepHome) {
+            fs.mkdirSync(path.dirname(opts.keepHome), { recursive: true });
+            try {
+              // Move, not copy: the agent is going away, so a rename is both
+              // correct and instant. A cross-device destination falls back to a
+              // copy, which the directory removal below then cleans up.
+              fs.renameSync(home, opts.keepHome);
+            } catch {
+              fs.copyFileSync(home, opts.keepHome);
+            }
+            if (!isJsonMode()) info(`Home volume kept at ${opts.keepHome}`);
+          } else if (!opts.force) {
+            throw new Error(
+              `Agent '${name}' has a home volume — its logins, files and plugin state live there.\n` +
+              `Keep it:    fauxmarchy destroy ${name} --keep-home ./${name}-home.qcow2\n` +
+              `Delete it:  fauxmarchy destroy ${name} --force`,
+            );
+          }
+        }
 
-      fs.rmSync(agentDir(name), { recursive: true, force: true });
+        // A volume attached with --home-ref lives outside the agent directory.
+        // Destroying the agent must not touch it, and must say so — otherwise
+        // "destroyed" reads as "and its disks".
+        if (record.home_disk && !path.resolve(record.home_disk).startsWith(agentDir(name) + path.sep)) {
+          if (!isJsonMode()) info(`Home volume left in place: ${record.home_disk}`);
+        }
+
+        fs.rmSync(agentDir(name), { recursive: true, force: true });
+      } catch (error) {
+        failure = error;
+      } finally {
+        release!();
+      }
+      if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
 
       if (isJsonMode()) jsonOk({ name });
       else info(`Destroyed agent '${name}'.`);

@@ -4,13 +4,14 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { Command } from 'commander';
 import { VM_USER } from '../config.js';
-import { agentExists, agentKeyPath, readAgentJson } from '../registry.js';
+import { agentExists, agentKeyPath, pidfilePath, monitorSockPath, readAgentJson } from '../registry.js';
 import { isJsonMode, jsonErr, jsonOk, info } from '../output.js';
 import { requireConfirmation } from '../confirm.js';
 import { setSshKey, sshOpts, waitForSsh } from '../ssh.js';
 import { packRecipeDirectory, readDirectoryRecipe, verifyRecipeArchive, type RecipeManifest } from '../recipe-format.js';
 import { installDirectory, verifyDirectory } from './install.js';
-import { syncStateTool } from './control.js';
+import { execUpCommand, syncStateTool } from './control.js';
+import { inspectVm } from '../vm.js';
 
 function prepare(name: string): ReturnType<typeof readAgentJson> {
   if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
@@ -270,21 +271,41 @@ interface GuestRecipeDiff {
   protected?: string[];
 }
 
-function guestRecipeDiff(name: string, archive: string): GuestRecipeDiff | undefined {
-  if (!agentExists(name)) return undefined;
+function guestRecipeDiff(name: string, archive: string): GuestRecipeDiff {
+  if (!agentExists(name)) throw new Error(`Agent '${name}' not found; recipe apply never creates instances.`);
   const agent = readAgentJson(name);
   setSshKey(agentKeyPath(name));
-  if (!waitForSsh(agent.ssh_port, VM_USER, 1, 1)) return undefined;
+  const status = inspectVm({ pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name) });
+  if (status.state === 'unknown') throw new Error(`Cannot compare recipe with '${name}': ${status.detail}`);
+  if (status.state !== 'running') {
+    // Establish the proposal against actual installed state before asking for
+    // confirmation. This uses the normal lifecycle path and never creates or
+    // adopts an instance.
+    if (!execUpCommand(name, { dev: false, graphics: agent.graphics })) {
+      throw new Error(`Could not load '${name}' to establish the actual recipe comparison; refusing to apply.`);
+    }
+  }
+  if (!waitForSsh(agent.ssh_port, VM_USER, 30, 2)) {
+    throw new Error(`Could not establish the actual recipe comparison with '${name}'; refusing to apply.`);
+  }
+  if (!syncStateTool(name)) {
+    throw new Error(`Could not deploy the current state tool to '${name}'; refusing to apply without an actual comparison.`);
+  }
   const input = fs.openSync(archive, 'r');
   try {
     const result = spawnSync('ssh', sshArgs(agent, 'oc-state recipe diff --json'), {
       stdio: [input, 'pipe', 'pipe'], encoding: 'utf8',
     });
-    if ((result.status ?? 1) !== 0) return undefined;
-    const parsed = JSON.parse(String(result.stdout || '').trim()) as GuestRecipeDiff;
+    if ((result.status ?? 1) !== 0) {
+      throw new Error(`Could not establish the actual recipe comparison with '${name}': ${String(result.stderr || result.stdout || '').trim()}`);
+    }
+    let parsed: GuestRecipeDiff;
+    try {
+      parsed = JSON.parse(String(result.stdout || '').trim()) as GuestRecipeDiff;
+    } catch {
+      throw new Error(`Recipe comparison with '${name}' did not return JSON; refusing to apply.`);
+    }
     return parsed;
-  } catch {
-    return undefined;
   } finally {
     fs.closeSync(input);
   }
@@ -310,7 +331,7 @@ function printRecipeProposal(action: string, manifest: RecipeManifest, destinati
     if (changes.removals.length) info(`  removals: ${changes.removals.join(', ')}`);
     if (!changes.additions.length && !changes.replacements.length && !changes.removals.length) info('  changes: none');
   } else {
-    info('  actual installed changes will be resolved after the target is loaded.');
+    info('  actual installed changes are unavailable; refusing to continue.');
   }
   if (manifest.unresolved?.length) info(`  unresolved reconstruction requirements: ${manifest.unresolved.length}`);
 }

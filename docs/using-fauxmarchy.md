@@ -216,9 +216,11 @@ uses the same recipe identity:
 fauxmarchy recipe apply ./shell-reviewer reviewer-copy
 ```
 
-Review the proposed changes before confirming. Use `-y` only when you intend
-to apply them without a prompt. Exporting a new recipe needs no confirmation;
-revising an existing one does.
+Review the proposed changes before confirming. Applying first loads a stopped
+target so the proposal reflects actual installed state; if that comparison is
+unavailable, no confirmation or application occurs. Use `-y` only when you
+intend to apply them without a prompt. Exporting a new recipe needs no
+confirmation; revising an existing one does.
 
 Integrity-only recipe checks do not start an instance. A check against an
 instance may load that existing guest to execute its functional checks and

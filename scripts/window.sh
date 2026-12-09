@@ -116,15 +116,53 @@ try:
     clients = json.load(sys.stdin)
     pid = int(sys.argv[1])
     for client in clients:
-        if client.get('pid') == pid:
-            print(client.get('address', ''))
+        if client.get("pid") == pid:
+            print(client.get("address", ""))
             break
 except (ValueError, TypeError, json.JSONDecodeError):
     pass
  ' "$existing_pid"
 )"
   fi
-  if [ -n "$address" ] && hyprctl dispatch focuswindow "address:$address" >/dev/null 2>&1; then
+  active_address() {
+    hyprctl activewindow -j 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    active = json.load(sys.stdin)
+    print(active.get("address", ""))
+except (AttributeError, json.JSONDecodeError):
+    pass
+'
+  }
+
+  focus_address() {
+    local target="$1"
+    local expression="hl.dsp.focus({ window = hl.get_window(\"address:$target\") })"
+
+    # Hyprland 0.5x evaluates dispatchers as Lua expressions. Keep the older
+    # focuswindow form as a fallback for hosts that still expose that syntax.
+    if hyprctl dispatch "$expression" >/dev/null 2>&1; then
+      for _ in 1 2 3 4 5; do
+        if [ "$(active_address)" = "$target" ]; then
+          return 0
+        fi
+        sleep 0.05
+      done
+    fi
+    if hyprctl dispatch focuswindow "address:$target" >/dev/null 2>&1; then
+      for _ in 1 2 3 4 5; do
+        if [ "$(active_address)" = "$target" ]; then
+          return 0
+        fi
+        sleep 0.05
+      done
+    fi
+    return 1
+  }
+
+  if [ -n "$address" ] && command -v hyprctl >/dev/null 2>&1 && focus_address "$address"; then
     echo "Focused existing $AGENT app window ($URL)"
   else
     echo "Reusing existing $AGENT app window ($URL); window focus is unavailable on this host." >&2

@@ -1496,6 +1496,42 @@ function diffRecipe(manifest) {
     const current = state[area][key];
     if (current.shareable === true && current.recipe_id === manifest.id && !desired.has(`${area}\u0000${key}`)) removed.push(`${area}.${key}`);
   }
+
+  // Operational files and resolved dependencies are recorded in the installed
+  // recipe metadata rather than the shareable journal. Include them in the
+  // proposal so a directory revision cannot be confirmed on a false "clean"
+  // comparison.
+  if (manifest.version === OPERATIONAL_RECIPE_VERSION) {
+    const installed = recipeInstallMetadata();
+    const desiredFiles = new Map();
+    for (const kind of RECIPE_FILE_KINDS) for (const file of manifest.files?.[kind] || []) {
+      desiredFiles.set(`${kind}\u0000${file.source}`, { ...file, kind });
+    }
+    const installedFiles = new Map((installed?.files || []).map((file) => [`${file.kind}\u0000${file.source}`, file]));
+    for (const [identity, file] of desiredFiles) {
+      const current = installedFiles.get(identity);
+      const label = `file.${file.kind}.${file.source}`;
+      if (!current) added.push(label);
+      else if (JSON.stringify({ source: current.source, target: current.target, sha256: current.sha256, mode: current.mode })
+        !== JSON.stringify({ source: file.source, target: file.target, sha256: file.sha256, mode: file.mode })) changed.push(label);
+    }
+    for (const [identity, file] of installedFiles) {
+      if (!desiredFiles.has(identity)) removed.push(`file.${file.kind}.${file.source}`);
+    }
+
+    const dependencyIdentity = (dependency) => `${dependency.manager}.${dependency.name}.${softwareScope(dependency.manager, dependency.scope)}`;
+    const desiredDependencies = new Map((manifest.dependencies || []).map((dependency) => [dependencyIdentity(dependency), dependency]));
+    const installedDependencies = new Map((installed?.dependencies || []).map((dependency) => [dependencyIdentity(dependency), dependency]));
+    for (const [identity, dependency] of desiredDependencies) {
+      const current = installedDependencies.get(identity);
+      if (!current) added.push(`software.${identity}`);
+      else if (JSON.stringify({ version: current.resolved_version || current.version, source: current.source, prefix: current.prefix })
+        !== JSON.stringify({ version: dependency.version, source: dependency.source, prefix: dependency.prefix })) changed.push(`software.${identity}`);
+    }
+    for (const [identity] of installedDependencies) {
+      if (!desiredDependencies.has(identity)) removed.push(`software.${identity}`);
+    }
+  }
   return { clean: !added.length && !changed.length && !removed.length && !protectedEntries.length, added, changed, removed, protected: protectedEntries };
 }
 

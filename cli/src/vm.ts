@@ -138,8 +138,11 @@ function startLockPath(pidFile: string): string {
   return `${pidFile}.start.lock`;
 }
 
-function operationLockPath(pidFile: string): string {
-  return `${pidFile}.operation.lock`;
+export function operationLockPath(pidFile: string): string {
+  // The reservation must outlive recursive removal of the instance directory.
+  // Keep it beside the instance directory, not inside it.
+  const instanceDir = path.dirname(pidFile);
+  return path.join(path.dirname(instanceDir), `.${path.basename(instanceDir)}.operation.lock`);
 }
 
 function processIsAlive(pid: number): boolean {
@@ -453,28 +456,31 @@ export function startVm(opts: StartVmOptions): boolean {
     if (!isJsonMode()) console.error('Refusing to start: another instance lifecycle operation is in progress or unresolved.');
     return false;
   }
-  let lockFd: number;
+  let lockFd: number | undefined;
+  let startLockAcquired = false;
   try {
-    const before = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
-    if (before.state === 'running') {
-      if (!isJsonMode()) console.log(`Already running (pid ${before.pid}).`);
-      return true;
-    }
-    if (before.state === 'unknown') {
-      if (!isJsonMode()) console.error(`Refusing to start: ${before.detail}`);
+    try {
+      const before = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
+      if (before.state === 'running') {
+        if (!isJsonMode()) console.log(`Already running (pid ${before.pid}).`);
+        return true;
+      }
+      if (before.state === 'unknown') {
+        if (!isJsonMode()) console.error(`Refusing to start: ${before.detail}`);
+        return false;
+      }
+      lockFd = fs.openSync(startLockPath(pidFile), 'wx', 0o600);
+      startLockAcquired = true;
+      fs.writeSync(lockFd, `${process.pid}\n`);
+    } catch {
+      if (!isJsonMode()) console.error('Refusing to start: another start is in progress or its state is unresolved.');
       return false;
     }
-    lockFd = fs.openSync(startLockPath(pidFile), 'wx', 0o600);
-    fs.writeSync(lockFd, `${process.pid}\n`);
-  } catch {
-    if (!isJsonMode()) console.error('Refusing to start: another start is in progress or its state is unresolved.');
-    return false;
-  }
 
-  try {
-    // Re-check after taking the lock. Another CLI may have started the VM just
-    // before this process acquired it.
-    const current = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
+    try {
+      // Re-check after taking the lock. Another CLI may have started the VM just
+      // before this process acquired it.
+      const current = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
     if (current.state === 'running') {
       if (!isJsonMode()) console.log(`Already running (pid ${current.pid}).`);
       return true;
@@ -527,9 +533,13 @@ export function startVm(opts: StartVmOptions): boolean {
       ? `Failed to start with VM state unresolved: ${after.detail}`
       : 'Failed to start (QEMU identity not found after 5s).');
     return false;
+    } finally {
+      try { if (lockFd !== undefined) fs.closeSync(lockFd); } catch { /* ignore */ }
+      if (startLockAcquired) {
+        try { fs.rmSync(startLockPath(pidFile), { force: true }); } catch { /* ignore */ }
+      }
+    }
   } finally {
-    try { fs.closeSync(lockFd); } catch { /* ignore */ }
-    try { fs.rmSync(startLockPath(pidFile), { force: true }); } catch { /* ignore */ }
     releaseOperation();
   }
 }

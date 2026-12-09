@@ -164,7 +164,9 @@ authentication. Later exports reconcile selected capabilities with the
 developed instance. Apply a revised recipe to an existing compatible instance
 with `fauxmarchy recipe apply ./recipes/developer reviewer`. It asks for
 confirmation after showing additions, replacements and removals when the target
-is reachable; applying may load the existing target for functional verification.
+is reachable. A stopped target is loaded before confirmation so the proposal is
+based on actual installed state; it remains loaded for the application and
+functional verification.
 Independently developed personal state stays separate.
 
 A recipe records the Omarchy version on which it was developed. When

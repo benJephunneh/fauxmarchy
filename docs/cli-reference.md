@@ -298,11 +298,12 @@ Apply a recipe to an existing instance with matching recipe ownership, not a
 new one. A difference in Omarchy version alone does not prohibit application.
 Use `create -r` to create a new instance from a recipe.
 
-Present actual additions, replacements and removals when the target is
-reachable, then ask `Proceed? [y/N]` before changing existing work. `-y`
-waives this prompt, not validation or ownership checks. A stopped target is
-not started merely to prepare the prompt; after confirmation, installation may
-load it and leaves it loaded for functional verification.
+Load a stopped target first, establish actual installed additions, replacements
+and removals, then ask `Proceed? [y/N]` before changing existing work. `-y`
+waives this prompt, not validation or ownership checks. The target remains
+loaded for the application and functional verification. If the actual
+comparison cannot be established, the command refuses to ask for confirmation
+or apply the recipe.
 An existing instance must belong to the matching recipe identity unless
 a separately established safe adoption policy permits otherwise.
 Declining leaves existing work unchanged. Do not remove independently

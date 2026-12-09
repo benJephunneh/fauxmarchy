@@ -834,6 +834,22 @@ test("recipe: a directory recipe applies files, verifies functionality, and pres
   assert.equal(fs.readFileSync(path.join(target.dir, ".config", "personal.txt"), "utf8"), "keep me\n");
 });
 
+test("recipe diff: reports operational file changes before application", () => {
+  const target = sandbox();
+  const initial = operationalArchive();
+  assert.equal(target.run(["baseline"]).code, 0);
+  assert.equal(target.run(["recipe", "install"], { env: { PATH: "/usr/bin:/bin" }, input: initial }).code, 0);
+
+  const revised = operationalArchive("revised configuration\n", "test \"$(cat ~/.config/portable/config.txt)\" = \"revised configuration\"");
+  const result = target.run(["recipe", "diff", "--json"], { env: { PATH: "/usr/bin:/bin" }, input: revised });
+  assert.equal(result.code, 0, result.out);
+  const diff = JSON.parse(result.out);
+  assert.deepEqual(diff.added, []);
+  assert.deepEqual(diff.removed, []);
+  assert.deepEqual(diff.changed, ["file.configuration.configuration/portable/config.txt"]);
+  assert.equal(diff.clean, false);
+});
+
 test("recipe: operational export reconstructs a directory recipe from installed files", () => {
   const target = sandbox();
   assert.equal(target.run(["baseline"]).code, 0);

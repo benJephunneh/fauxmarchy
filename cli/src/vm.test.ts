@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
-  inspectVm, killPid, startVm, waitForShutdown, acquireVmOperationLock, type VmStatus,
+  inspectVm, killPid, startVm, waitForShutdown, acquireVmOperationLock, operationLockPath, type VmStatus,
 } from './vm.js';
 import { parseForwards } from './config.js';
 import { setJsonMode } from './output.js';
@@ -235,25 +235,31 @@ test('startVm: an existing start lock blocks a second launcher', () => {
 
 test('startVm: deletion or preservation reservation blocks a concurrent loader', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-operation-lock-'));
-  const pidFile = path.join(dir, 'qemu.pid');
+  const instanceDir = path.join(dir, 'agent');
+  fs.mkdirSync(instanceDir);
+  const pidFile = path.join(instanceDir, 'qemu.pid');
   const release = acquireVmOperationLock(pidFile);
   assert.ok(release);
   try {
+    // The reservation is intentionally outside the instance directory, so a
+    // recursive delete cannot erase the exclusion before the caller releases it.
+    fs.rmSync(instanceDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(operationLockPath(pidFile)), true);
     const started = startVm({
-      disk: path.join(dir, 'disk.qcow2'),
+      disk: path.join(instanceDir, 'disk.qcow2'),
       sshPort: 29997,
       pidFile,
-      monitorSock: path.join(dir, 'qemu-monitor.sock'),
+      monitorSock: path.join(instanceDir, 'qemu-monitor.sock'),
       credential: 'synthetic',
       graphics: 'none',
       kernelDir: kernelFixture(),
     });
     assert.equal(started, false);
-    assert.equal(fs.existsSync(`${pidFile}.operation.lock`), true);
+    assert.equal(fs.existsSync(operationLockPath(pidFile)), true);
   } finally {
     release!();
   }
-  assert.equal(fs.existsSync(`${pidFile}.operation.lock`), false);
+  assert.equal(fs.existsSync(operationLockPath(pidFile)), false);
 });
 
 test('startVm: start-lock contention preserves stale tracking metadata', () => {
@@ -277,6 +283,7 @@ test('startVm: start-lock contention preserves stale tracking metadata', () => {
   assert.equal(fs.readFileSync(pidFile, 'utf8'), `${process.pid}\n`);
   assert.equal(fs.readFileSync(monitorSock, 'utf8'), 'synthetic monitor placeholder');
   assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
+  assert.equal(fs.existsSync(operationLockPath(pidFile)), false);
 });
 
 test('waitForShutdown: unresolved graceful shutdown never force-kills or removes tracking', () => {
