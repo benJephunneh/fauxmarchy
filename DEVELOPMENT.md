@@ -599,7 +599,8 @@ owned by the recipe. Archive staging is locked and same-filesystem so interrupte
 or concurrent imports do not expose a partial manifest. Journal writers wait for
 the same lock, so concurrent records remain append-only rather than losing one
 another. Archive `recipe verify` reports integrity; `verify` with an agent name
-also runs the manifest's functional checks in that guest.
+may load the existing guest, runs the manifest's functional checks there, and
+leaves it loaded. It never creates an agent.
 
 The obligation lives in the shared system prompt, which the Codex harness writes
 into `~/.codex/AGENTS.md` — so it travels with the turn rather than depending on

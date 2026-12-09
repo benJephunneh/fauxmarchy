@@ -163,8 +163,9 @@ The recipient gets a separate instance, not a copy of your home volume or
 authentication. Later exports reconcile selected capabilities with the
 developed instance. Apply a revised recipe to an existing compatible instance
 with `fauxmarchy recipe apply ./recipes/developer reviewer`. It asks for
-confirmation before changing existing work. Independently developed personal
-state stays separate.
+confirmation after showing additions, replacements and removals when the target
+is reachable; applying may load the existing target for functional verification.
+Independently developed personal state stays separate.
 
 A recipe records the Omarchy version on which it was developed. When
 multi-version image support is implemented, users may deliberately select

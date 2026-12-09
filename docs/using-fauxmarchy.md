@@ -220,6 +220,10 @@ Review the proposed changes before confirming. Use `-y` only when you intend
 to apply them without a prompt. Exporting a new recipe needs no confirmation;
 revising an existing one does.
 
+Integrity-only recipe checks do not start an instance. A check against an
+instance may load that existing guest to execute its functional checks and
+leaves it loaded; it never creates an instance.
+
 A removed package is omitted from fresh downstream installations; a package
 subsequently reinstalled and reselected returns to the manifest. Existing
 downstream installations do not have their packages automatically uninstalled

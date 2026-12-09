@@ -60,6 +60,13 @@ Bare creation is persistent but unloaded. Opening implies loading. A fresh
 recipe creation is allowed without confirmation; it does not overwrite an
 existing name or supply another person's login. Graphics selection persists
 with the instance.`,
+  start: `Start the first or named instance.
+
+Usage: fauxmarchy start [name] [--no-window]
+
+This compatibility shortcut creates a named instance when necessary, loads it
+using its saved graphics mode and opens its native viewer unless --no-window is
+given. Use create and load when you need separate lifecycle steps.`,
   load: `Load an existing instance.
 
 Usage: fauxmarchy load <name> [-g, --graphics MODE] [--dev]
@@ -90,6 +97,35 @@ final confirmation. Requested exports are verified before interruption and a
 requested home copy is checked with SHA-256 and qemu-img before removal.
 Failures retain the original instance. Legacy destroy remains available for
 explicit compatibility.`,
+  rename: `Rename a stopped instance.
+
+Usage: fauxmarchy rename <old-name> <new-name>
+
+The registry and host-side paths are updated together. A loaded or unresolved
+instance is refused because its QEMU command line still names the old paths.`,
+  kill: `Force-stop an instance explicitly.
+
+Usage: fauxmarchy kill <name>
+
+This is the only ordinary instance command that uses forced termination. It
+retains tracking metadata if termination cannot be proven. Prefer unload.`,
+  vnc: `Show the VNC endpoint for an instance.
+
+Usage: fauxmarchy vnc <name>
+
+This reports the configured endpoint; it does not load or restart the instance.`,
+  provision: `Reapply guest provisioning to a loaded instance.
+
+Usage: fauxmarchy provision <name>
+
+Provisioning changes the guest system and may interrupt its service. It does
+not rebuild the shared image.`,
+  compact: `Compact a stopped instance overlay.
+
+Usage: fauxmarchy compact <name>
+
+A loaded instance is gracefully unloaded first. If shutdown is unresolved, the
+overlay is left untouched; compact never force-kills to continue.`,
   list: `List instances without starting them.
 
 Usage: fauxmarchy list [--usage] [--json]
@@ -134,12 +170,40 @@ Usage: fauxmarchy service restart <name>
 
 This restarts the guest service, not QEMU and not the host. It may interrupt an
 active session.`,
+  'service restart': `Restart the interface service inside a loaded instance.
+
+Usage: fauxmarchy service restart <name>
+
+The instance remains loaded, but its active service session may be interrupted.`,
   image: `Manage the shared Omarchy image.
 
 Usage: fauxmarchy image <fetch|status|load|unload|build|provision|compact|kill>
 
 Image maintenance is separate from instance lifecycle and may require all
 dependent instances to be unloaded. Do not use it to create a new agent.`,
+  'image status': `Inspect the shared image state.
+
+Usage: fauxmarchy image status
+
+This reports the prepared image and its lifecycle state without starting or
+stopping it.`,
+  'image load': `Load the shared image for maintenance.
+
+Usage: fauxmarchy image load [--graphics MODE]
+
+Image maintenance may require all dependent instances to be unloaded. The
+saved graphics option is not an instance preference.`,
+  'image unload': `Gracefully unload the shared image.
+
+Usage: fauxmarchy image unload
+
+Unresolved shutdown retains tracking metadata and does not force-kill the base
+guest.`,
+  'image kill': `Force-stop the shared image explicitly.
+
+Usage: fauxmarchy image kill
+
+Use this only when graceful image unload cannot be used.`,
   recipe: `Export and apply shareable capabilities.
 
   export INSTANCE PATH [-y, --yes]
@@ -150,8 +214,16 @@ dependent instances to be unloaded. Do not use it to create a new agent.`,
 
 Recipes contain selected capabilities, not private journals, credentials,
 conversations or home archives. Check validates structure and hashes; checking
-an instance additionally runs declared functional verification and never
-creates an instance.`,
+an instance additionally loads an existing stopped instance when necessary,
+runs declared functional verification, and leaves it loaded. It never creates
+an instance.`,
+  'recipe init': `Initialize an operational recipe directory from a loaded instance.
+
+Usage: fauxmarchy recipe init <instance> <path>
+
+This is the legacy spelling of the first operational export. The destination
+must be new; legacy .tar.zst output remains an explicit archive compatibility
+path.`,
   'recipe update': `Check for newer recipe dependency versions.
 
 Usage: fauxmarchy recipe update <path> [-a | -A]
@@ -174,15 +246,16 @@ Usage: fauxmarchy recipe apply <path> <instance> [-y, --yes]
 
 The target must already exist and belong to the recipe. The command never
 creates an instance or implicitly adopts an unrelated one. It prints the
-manifest's proposed changes before asking, while validation and functional
-checks remain active.`,
+manifest's proposed changes before asking, then may load a stopped target to
+apply and functionally verify it. The target remains loaded afterward.`,
   'recipe check': `Check a recipe without creating or changing an instance.
 
 Usage: fauxmarchy recipe check <path> [instance]
 
 Without an instance this checks structure, hashes and credential boundaries.
-With an instance it also checks installed files, resolved dependencies and
-declared functional verification.`,
+With an instance it may load that existing instance, checks installed files and
+resolved dependencies, executes declared functional verification, and leaves
+the instance loaded. It never creates one.`,
   'recipe diff': `Compare an operational recipe with an existing instance.
 
 Usage: fauxmarchy recipe diff <path> <instance>
