@@ -2498,9 +2498,12 @@
 
     // The desktop frame reports its first click; typing is about to begin, and
     // a browser extension can silently eat those keys. Say so once.
+    let desktopFocusSeen = false;
     window.addEventListener('message', (e) => {
       // Accept messages from the previous viewer as well as the current one.
       if (!['fauxmarchy:desktop-focus', 'open-computer:desktop-focus'].includes(e.data?.type)) return;
+      if (desktopFocusSeen) return;
+      desktopFocusSeen = true;
       if (localStorage.getItem('oc-kbd-hint') === 'dismissed') return;
       const hint = document.getElementById('kbd-hint');
       if (!hint) return;

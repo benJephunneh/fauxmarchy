@@ -88,7 +88,8 @@ bash scripts/bootstrap.sh
 ```
 
 The bootstrap builds the CLI in the checkout. Run `./fauxmarchy` directly or
-use the installed `fauxmarchy` command. The former `./open-computer` entry
+use the installed `fauxmarchy` command. The examples below use `fauxmarchy`
+on your PATH; substitute `./fauxmarchy` in a checkout. The former `./open-computer` entry
 point delegates to the same CLI for compatibility. See the
 [identity and compatibility notes](docs/identity.md) for retained identifiers.
 
@@ -208,6 +209,8 @@ additional implementation; a home archive is not a full system-disk backup.
 
 Fauxmarchy is an independent project founded on Omarchy. It began as a
 derivative of [Mintplex-Labs/open-computer](https://github.com/Mintplex-Labs/open-computer).
-The original idea, architecture and source are credited to Mintplex Labs
-and its contributors. Fauxmarchy extends their work. This project is licensed under [AGPL-3.0](LICENSE).
+Open Computer originated as an AnythingLLM project of Mintplex Labs. The
+original idea, architecture and source are credited to Mintplex Labs and its
+contributors. Fauxmarchy extends their work. This project is licensed under
+[AGPL-3.0](LICENSE).
 Copyright notices and corresponding-source obligations remain in force.

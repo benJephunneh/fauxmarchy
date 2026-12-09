@@ -10,12 +10,12 @@ const SERVICE_ROOT =
 
 const serviceEnv = loadDotEnv(__dirname);
 if (serviceEnv.path)
-  console.log(`[open-computer] Loaded .env from ${serviceEnv.path}`);
+  console.log(`[fauxmarchy] Loaded .env from ${serviceEnv.path}`);
 
 const agentEnvPath = loadAgentEnv(null, serviceEnv.keys);
 if (agentEnvPath)
   console.log(
-    `[open-computer] Loaded agent .env from ${agentEnvPath} (overrides service/.env)`,
+    `[fauxmarchy] Loaded agent .env from ${agentEnvPath} (overrides service/.env)`,
   );
 
 // ─── Fixed constants ───────────────────────────────────────────────────────

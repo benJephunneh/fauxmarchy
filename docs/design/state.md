@@ -183,13 +183,13 @@ validated; opt-in is not permission to publish a secret.
 Recipe lifecycle commands are:
 
 ```
-./open-computer recipe init agent ./recipes/demo          # export an installed v2 directory, refusing overwrite
-./open-computer recipe export agent ./recipes/demo        # export/refresh an operational v2 directory
-./open-computer recipe install fresh-agent shared.recipe.tar.zst
-./open-computer recipe update lived-in-agent shared.recipe.tar.zst
-./open-computer recipe export agent [shared.recipe.tar.zst]
-./open-computer recipe verify shared.recipe.tar.zst
-./open-computer recipe diff agent shared.recipe.tar.zst
+./fauxmarchy recipe init agent ./recipes/demo          # export an installed v2 directory, refusing overwrite
+./fauxmarchy recipe export agent ./recipes/demo        # export/refresh an operational v2 directory
+./fauxmarchy recipe install fresh-agent shared.recipe.tar.zst
+./fauxmarchy recipe update lived-in-agent shared.recipe.tar.zst
+./fauxmarchy recipe export agent [shared.recipe.tar.zst]
+./fauxmarchy recipe verify shared.recipe.tar.zst
+./fauxmarchy recipe diff agent shared.recipe.tar.zst
 ```
 
 An ordinary agent can become the source of an operational recipe after it has
@@ -218,9 +218,9 @@ The archive reconstructs the declarative manifest and artifacts. For an
 operational directory recipe, use the host workflow:
 
 ```
-./open-computer verify ./recipes/demo
-./open-computer install ./recipes/demo fresh-agent
-./open-computer verify ./recipes/demo fresh-agent
+./fauxmarchy verify ./recipes/demo
+./fauxmarchy install ./recipes/demo fresh-agent
+./fauxmarchy verify ./recipes/demo fresh-agent
 ```
 
 The guest stores the persistent recipe id and resolved dependency versions in
@@ -234,9 +234,9 @@ of a named agent requires that the agent already exists; it never creates one.
 The private commands remain:
 
 ```
-./open-computer state export agent > agent.state.tar.zst   # journal + blobs + baseline
-./open-computer state check agent                          # drift report
-./open-computer state import agent <archive>               # materialise into a fresh agent
+./fauxmarchy state export agent > agent.state.tar.zst   # journal + blobs + baseline
+./fauxmarchy state check agent                          # drift report
+./fauxmarchy state import agent <archive>               # materialise into a fresh agent
 ```
 
 The archive is kilobytes for a declarative-only machine and as large as its data

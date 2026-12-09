@@ -104,7 +104,11 @@
       // stealing keys; it cannot see pointer events inside this frame.
       if (!focusedOnce) {
         focusedOnce = true;
-        try { window.parent.postMessage({ type: 'fauxmarchy:desktop-focus' }, '*'); } catch {}
+        try {
+          window.parent.postMessage({ type: 'fauxmarchy:desktop-focus' }, '*');
+          // Compatibility with a parent page loaded before the upgrade.
+          window.parent.postMessage({ type: 'open-computer:desktop-focus' }, '*');
+        } catch {}
       }
       if (locked || !navigator.keyboard?.lock) return;
       try {
