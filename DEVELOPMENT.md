@@ -25,13 +25,13 @@ scans out pure black — see "Troubleshooting".
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
 bash scripts/bootstrap.sh           # host checks, CLI dependencies, build the CLI
-./open-computer build               # fetches the pinned Omarchy image, then bakes
-./open-computer create myagent      # create overlay, key and home volume (unloaded)
-./open-computer load myagent        # boot it using its saved graphics mode
+./fauxmarchy image build               # fetches the pinned Omarchy image, then bakes
+./fauxmarchy create myagent      # create overlay, key and home volume (unloaded)
+./fauxmarchy load myagent        # boot it using its saved graphics mode
 open http://localhost:9800          # the agent's desktop, streamed
 ```
 
-`bootstrap.sh` exists because `./open-computer` is a symlink into `cli/dist`, which
+`bootstrap.sh` exists because `./fauxmarchy` is a symlink into `cli/dist`, which
 is build output: in a fresh clone that symlink dangles until the CLI is built.
 
 If it runs, the result is meant to be **this** desktop, not stock Omarchy: floating
@@ -55,7 +55,7 @@ guest than the one that works. Updating Omarchy is therefore an edit to
 `master/image.json` (bump `version`, `vm.url`, `vm.sha256`, `vm.size` and
 `vm.unpacked` together), followed by `base fetch --force` and a rebuild.
 
-- `base fetch --latest` follows `$OPEN_COMPUTER_CHANNEL` (`stable` or `edge`)
+- `base fetch --latest` follows `$FAUXMARCHY_CHANNEL` (`stable` or `edge`)
   instead, for trying a newer release deliberately.
 - `base fetch --manifest <path|url>` takes an explicit manifest.
 
@@ -94,10 +94,10 @@ agent-health-check     fails the boot loudly if the desktop is not really there
 `master/setup/provision.sh` is idempotent and runs as root in the guest:
 
 ```bash
-./open-computer base up
-./open-computer base provision     # packages, trims, units, a11y, chromium flags
-./open-computer base down
-./open-computer base compact       # fstrim + qcow2 recompress (4.4 GB -> 4.0 GB)
+./fauxmarchy image load
+./fauxmarchy image provision     # packages, trims, units, a11y, chromium flags
+./fauxmarchy image unload
+./fauxmarchy image compact       # fstrim + qcow2 recompress (4.4 GB -> 4.0 GB)
 ```
 
 It strips the consumer surface — snapshots, auto-update, idle/lock, bar, OSD,
@@ -134,9 +134,9 @@ theme, remove the `<link>` in `index.html`.
 ## Driving the guest
 
 ```bash
-./open-computer ssh myagent 'sudo -n id -un'
-./open-computer status myagent
-./open-computer unload myagent     # graceful shutdown; unresolved state is not force-killed
+./fauxmarchy ssh myagent 'sudo -n id -un'
+./fauxmarchy status myagent
+./fauxmarchy unload myagent     # graceful shutdown; unresolved state is not force-killed
 ```
 
 ## Reaching a service inside the guest
@@ -147,7 +147,7 @@ the same way, without an SSH tunnel, by listing host:guest pairs before the VM
 starts:
 
 ```bash
-OPEN_COMPUTER_FORWARDS="38890:38886" ./open-computer load myagent
+FAUXMARCHY_FORWARDS="38890:38886" ./fauxmarchy load myagent
 # anything listening on the guest's 127.0.0.1:38886 is now on localhost:38890
 ```
 
@@ -344,8 +344,8 @@ gone.
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
 bash scripts/bootstrap.sh          # host prereqs, npm install, build the CLI
-./open-computer build              # download, provision, bake, compact (~4 GB)
-./open-computer start              # create an agent if none, start it, print the URL
+./fauxmarchy image build              # download, provision, bake, compact (~4 GB)
+./fauxmarchy start              # create an agent if none, start it, print the URL
 ```
 
 `start` exists because the four-step sequence is where a new user stops. It creates
@@ -410,7 +410,7 @@ with one. Codex does not: `codex login` binds it to a ChatGPT subscription, so
 per-token billing never enters the picture. The guest is set up for it.
 
 ```bash
-./open-computer harness myagent native    # or create with --harness native
+./fauxmarchy harness myagent native    # or create with --harness native
 ```
 
 Then, in the guest's own terminal (the desktop you see in the viewer):
@@ -529,12 +529,12 @@ The directory workflow creates a guest from the existing provisioned base when
 needed, then installs and verifies the recipe without a golden-image rebuild:
 
 ```
-./open-computer verify ./recipes/demo                 # integrity only; never creates an agent
-./open-computer install ./recipes/demo [agent-name]   # create or owned update, then verify in guest
-./open-computer verify ./recipes/demo agent-name      # integrity + installed functionality
+./fauxmarchy verify ./recipes/demo                 # integrity only; never creates an agent
+./fauxmarchy install ./recipes/demo [agent-name]   # create or owned update, then verify in guest
+./fauxmarchy verify ./recipes/demo agent-name      # integrity + installed functionality
 
-./open-computer recipe init agent ./recipes/demo      # export an installed v2 recipe directory
-./open-computer recipe export agent ./recipes/demo    # export/refresh a v2 recipe directory
+./fauxmarchy recipe init agent ./recipes/demo      # export an installed v2 recipe directory
+./fauxmarchy recipe export agent ./recipes/demo    # export/refresh a v2 recipe directory
 ```
 
 An agent that was created without a recipe can be made shareable later. After
@@ -585,12 +585,12 @@ The original v1 archive lifecycle remains available for explicit shareable state
 when the destination ends in `.tar.zst`:
 
 ```
-./open-computer recipe init agent shared.recipe.tar.zst
-./open-computer recipe install fresh-agent shared.recipe.tar.zst
-./open-computer recipe update lived-in-agent shared.recipe.tar.zst
-./open-computer recipe export agent shared.recipe.tar.zst
-./open-computer recipe verify shared.recipe.tar.zst
-./open-computer recipe diff agent shared.recipe.tar.zst
+./fauxmarchy recipe init agent shared.recipe.tar.zst
+./fauxmarchy recipe install fresh-agent shared.recipe.tar.zst
+./fauxmarchy recipe update lived-in-agent shared.recipe.tar.zst
+./fauxmarchy recipe export agent shared.recipe.tar.zst
+./fauxmarchy recipe verify shared.recipe.tar.zst
+./fauxmarchy recipe diff agent shared.recipe.tar.zst
 ```
 
 `install` is safe to repeat for the same recipe and refuses to overwrite
@@ -627,9 +627,9 @@ The manifest can now travel without copying the home volume. The host-side
 commands stream a zstd-compressed archive through SSH:
 
 ```
-./open-computer state export agent > agent.state.tar.zst
-./open-computer state check agent
-./open-computer state import fresh-agent < agent.state.tar.zst
+./fauxmarchy state export agent > agent.state.tar.zst
+./fauxmarchy state check agent
+./fauxmarchy state import fresh-agent < agent.state.tar.zst
 ```
 
 The archive contains `journal.jsonl`, its generated `state.yaml`, the source
@@ -650,8 +650,8 @@ it, and the inbox watcher went quiet for exactly as long as nobody was looking.
 It is now injected at `up`, from the host, into tmpfs:
 
 ```
-host: ~/.agentmail.key            (or OPEN_COMPUTER_AGENTMAIL_KEY)
-  └── open-computer up <agent> ──stdin, sudo install──> /run/fauxmarchy/agentmail.key
+host: ~/.agentmail.key            (or FAUXMARCHY_AGENTMAIL_KEY)
+  └── fauxmarchy load <agent> ──stdin, sudo install──> /run/fauxmarchy/agentmail.key
                                                         0440 root:omarchy
 ```
 
@@ -664,7 +664,7 @@ Three properties, and the third is the one that made this worth the machinery:
 - At rest in the guest it does not exist. `/run` is tmpfs and goes away with the
   machine, so there is nothing on a disk to read afterwards.
 
-`open-computer up` prints one line and skips injection when the host has no key,
+`fauxmarchy load` prints one line and skips injection when the host has no key,
 and refuses a file that is not one line of printable text — a console transcript
 pasted instead of a key otherwise fails as "invalid key" with no hint. Both
 readers (`extensions/mail-client.js` and the plugin's `poll.py`) try `/run` first
@@ -777,9 +777,9 @@ network, so it belongs in a session where the desktop is up.
 ### How this repo wires it
 
 ```
-./open-computer create <name> --harness native|pi|hermes|codex
-./open-computer harness <name>            # show the current harness
-./open-computer harness <name> hermes --restart
+./fauxmarchy create <name> --harness native|pi|hermes|codex
+./fauxmarchy harness <name>            # show the current harness
+./fauxmarchy harness <name> hermes --restart
 ```
 
 The choice is recorded in `agents/<name>/agent.json` and written as

@@ -3,15 +3,15 @@
 This branch implements the lifecycle and recipe vocabulary described by the
 [CLI reference](cli-reference.md) and [Using Fauxmarchy](using-fauxmarchy.md).
 The table below records compatibility behavior and capabilities that remain
-deliberately deferred. The implementation foundation is the `main` branch;
-this development branch adds corrective behavior before integration.
+deliberately deferred. The revised CLI has been integrated into `main`.
 
 ## Existing commands
 
 The following table preserves the usable baseline while the CLI is revised.
-The checkout executable is `./open-computer`; an installed `fauxmarchy`
-wrapper may invoke the same binary. See `--help` on the actual executable
-for its version's options.
+The canonical checkout executable is `./fauxmarchy`; the installed
+`fauxmarchy` command invokes the same CLI. `./open-computer` is a legacy
+compatibility launcher. See `--help` on the actual executable for its
+version's options.
 
 | Revised interface | Compatibility or limitation |
 | --- | --- |
@@ -37,7 +37,7 @@ for its version's options.
 | Internal state and legacy archives | Hidden explicit state/archive access remains; no state archive command appears in ordinary help |
 | usage, resize, ssh, vnc, compact, provision, kill | Same names |
 
-For example, today:
+For example, the legacy compatibility workflow:
 
 ```bash
 ./open-computer build
@@ -89,10 +89,10 @@ argument's path-like appearance.
 Keep machine-readable fields and status values compatible with their
 consumers, or provide a documented coordinated migration.
 
-The source still calls the underlying service and state utility
-`open-computer` and `oc-state`. Internal identifiers, service names,
-archive paths and historical documents need not be mechanically renamed.
-The reader-facing help, UI, manuals, messages and examples must agree.
+The guest still uses legacy service and state identifiers to remain compatible
+with already provisioned images. See [identity and compatibility](identity.md)
+for the rationale and canonical names. The reader-facing help, UI, manuals,
+messages and examples use Fauxmarchy.
 
 The companion `fauxmarchy-plugin` continues to use `list --json`, `open`,
 `up`, `down`, `start` and `destroy`. Those legacy entry points remain

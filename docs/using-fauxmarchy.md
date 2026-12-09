@@ -15,7 +15,7 @@ parts of its environment for someone else.
 
 This guide assumes you have followed the [installation instructions](../README.md)
 and have a provisioned base image. The commands use the installed
-`fauxmarchy` wrapper. If it is absent, use `./open-computer` from the checkout.
+`fauxmarchy` wrapper. If it is absent, use `./fauxmarchy` from the checkout.
 The revised CLI uses `--help` for syntax and `help <command>` for practical
 explanations. See the [CLI reference](cli-reference.md).
 

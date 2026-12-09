@@ -43,7 +43,7 @@ before operating a guest or proposing a new agent interface.
 
 ## Provisioning and images
 
-The image is baked by `./open-computer build`, which requires **every agent
+The image is baked by `./fauxmarchy image build`, which requires **every agent
 stopped** (their disks are overlays on the base). After a bake, existing agents
 refuse to boot against the new base (`base_id` guard) and are rebuilt with
 `destroy --keep-home` plus `create --home-ref` against the kept volume — the first

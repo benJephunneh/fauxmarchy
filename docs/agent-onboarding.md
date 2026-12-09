@@ -6,7 +6,7 @@ For an agent developing Fauxmarchy, operating it from the host, or using a Fauxm
 
 | Boundary | Responsibility | Interface |
 | --- | --- | --- |
-| Host | Manage guests, storage, provisioning and service access | `fauxmarchy` wrapper or `./open-computer` CLI |
+| Host | Manage guests, storage, provisioning and service access | `fauxmarchy` wrapper or `./fauxmarchy` CLI |
 | Host UI | Human control of guest lifecycle and desktop windows | [fauxmarchy-plugin](https://github.com/benJephunneh/fauxmarchy-plugin), a panel over the same CLI |
 | Guest | Work on the agent's own Linux desktop | Guest shell, native applications and Chromium |
 | Guest harness | Model, conversation, tools and authentication | Codex, Hermes, pi or Omarchy launcher |
@@ -27,7 +27,7 @@ fauxmarchy --help
 fauxmarchy list --json
 ```
 
-The wrapper normally lives at `~/.local/bin/fauxmarchy` and delegates to the built CLI in the local Fauxmarchy checkout. If it is absent, locate that checkout and use `./open-computer`. A fresh checkout needs its CLI built; see DEVELOPMENT.md. Do not rebuild the base image merely to obtain a working CLI.
+The wrapper normally lives at `~/.local/bin/fauxmarchy` and delegates to the built CLI in the local Fauxmarchy checkout. If it is absent, locate that checkout and use `./fauxmarchy`. A fresh checkout needs its CLI built; see DEVELOPMENT.md. Do not rebuild the base image merely to obtain a working CLI.
 
 Use the registry output to identify the intended guest, its harness, SSH port, app port and desktop URL. Do not assume a fixed guest name or port.
 

@@ -87,14 +87,15 @@ cd fauxmarchy
 bash scripts/bootstrap.sh
 ```
 
-The existing bootstrap builds the CLI in the checkout. Use the installed
-`fauxmarchy` wrapper when available. The checkout executable remains available
-as `./open-computer` for compatibility.
+The bootstrap builds the CLI in the checkout. Run `./fauxmarchy` directly or
+use the installed `fauxmarchy` command. The former `./open-computer` entry
+point delegates to the same CLI for compatibility. See the
+[identity and compatibility notes](docs/identity.md) for retained identifiers.
 
 Prepare the shared image once:
 
 ```bash
-fauxmarchy image build
+./fauxmarchy image build
 ```
 
 This fetches and verifies the image pinned in
