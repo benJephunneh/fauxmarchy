@@ -8,7 +8,7 @@ import {
   agentDir, agentExists, agentKeyPath, agentEnvPath, readAgentJson, updateAgentJson, listAgents,
   pidfilePath, monitorSockPath, renameAgent,
 } from '../registry.js';
-import { isRunning, inspectVm, killPid, removeMonitorSock } from '../vm.js';
+import { isRunning, inspectVm, killPid, removeMonitorSock, acquireVmOperationLock, waitForShutdown } from '../vm.js';
 import { sshRun, setSshKey, scpTo } from '../ssh.js';
 import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand, syncStateTool } from './control.js';
@@ -132,6 +132,7 @@ export function registerAgentCommands(program: Command): void {
             graphics: opts.graphics,
             harness: opts.harness,
             allowFreshExisting: true,
+            report: false,
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -239,56 +240,58 @@ export function registerAgentCommands(program: Command): void {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
       if (isJsonMode()) jsonErr('delete requires interactive preservation and final confirmation; use legacy destroy for machine-managed compatibility.');
 
-      const record = readAgentJson(name);
-      const sourceHome = record.home_disk && fs.existsSync(record.home_disk)
-        ? record.home_disk
-        : path.join(agentDir(name), 'home.qcow2');
-      let recipePath = opts.exportRecipe;
-      let homePath = opts.keepHome;
-      if (!recipePath && confirm('Export recipe?')) {
-        recipePath = readLine('Destination:', ' ').trim();
-        if (!recipePath) jsonErr('A recipe destination is required when preservation is selected.');
-      }
-      if (!homePath && confirm('Preserve home volume?')) {
-        homePath = readLine('Destination:', ' ').trim();
-        if (!homePath) jsonErr('A home preservation destination is required when preservation is selected.');
-      }
-      if (homePath && !fs.existsSync(sourceHome)) jsonErr(`Agent '${name}' has no separate home volume to preserve.`);
+      const release = acquireVmOperationLock(pidfilePath(name));
+      if (!release) jsonErr(`Cannot delete '${name}' safely: another lifecycle operation is in progress or unresolved.`);
+      let failure: unknown;
       try {
+        const record = readAgentJson(name);
+        const sourceHome = record.home_disk && fs.existsSync(record.home_disk)
+          ? record.home_disk
+          : path.join(agentDir(name), 'home.qcow2');
+        let recipePath = opts.exportRecipe;
+        let homePath = opts.keepHome;
+        if (!recipePath && confirm('Export recipe?')) {
+          recipePath = readLine('Destination:', ' ').trim();
+          if (!recipePath) throw new Error('A recipe destination is required when preservation is selected.');
+        }
+        if (!homePath && confirm('Preserve home volume?')) {
+          homePath = readLine('Destination:', ' ').trim();
+          if (!homePath) throw new Error('A home preservation destination is required when preservation is selected.');
+        }
+        if (homePath && !fs.existsSync(sourceHome)) throw new Error(`Agent '${name}' has no separate home volume to preserve.`);
         validatePreservationPaths(agentDir(name), recipePath, homePath);
-      } catch (error) {
-        jsonErr(error instanceof Error ? error.message : String(error));
-      }
 
-      // Resolve all non-mutating preconditions before the final confirmation.
-      // In particular, an operational recipe needs a running guest, and a
-      // preservation failure must never be discovered after unload has begun.
-      const status = inspectVm({ pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name) });
-      if (status.state === 'unknown') jsonErr(`Cannot delete '${name}' safely: ${status.detail}`);
-      if (recipePath && status.state !== 'running') jsonErr(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
-      if (!confirm(`Delete instance '${name}'?`)) {
-        info('Operation cancelled. No changes made.');
-        return;
-      }
+        // The lifecycle reservation prevents a concurrent load from starting
+        // between this check, the final confirmation and preservation.
+        const status = inspectVm({ pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name) });
+        if (status.state === 'unknown') throw new Error(`Cannot delete '${name}' safely: ${status.detail}`);
+        if (recipePath && status.state !== 'running') throw new Error(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
+        if (!confirm(`Delete instance '${name}'?`)) {
+          info('Operation cancelled. No changes made.');
+          return;
+        }
 
-      try {
         if (recipePath) {
-          if (!status || status.state !== 'running') throw new Error(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
           setSshKey(agentKeyPath(name));
           if (!syncStateTool(name)) throw new Error(`Could not deploy the current state tool into '${name}'.`);
           exportOperationalDirectory(record, recipePath, true, name);
           verifyDirectory(recipePath, name);
           info(`Verified recipe preserved at ${recipePath}`);
         }
-        if (status.state === 'running') unloadAgent(name);
+        if (status.state === 'running' && !waitForShutdown(pidfilePath(name), monitorSockPath(name), record.ssh_port)) {
+          throw new Error(`Could not verify shutdown of '${name}'; tracking metadata was retained.`);
+        }
         if (homePath) {
           preserveHomeVolume(sourceHome, homePath);
           info(`Verified home volume preserved at ${homePath}`);
         }
         fs.rmSync(agentDir(name), { recursive: true, force: true });
       } catch (error) {
-        jsonErr(error instanceof Error ? error.message : String(error));
+        failure = error;
+      } finally {
+        release!();
       }
+      if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
       info(`Deleted instance '${name}'.`);
     });
 

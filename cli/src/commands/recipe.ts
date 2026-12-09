@@ -175,8 +175,7 @@ function applyStagedRecipe(staged: StagedRecipe, destination: string, refuseExis
 
 export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
   let staged: StagedRecipe;
-  try { staged = stageOperationalDirectory(agent, draftName); }
-  catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+  staged = stageOperationalDirectory(agent, draftName);
   let failure: unknown;
   try {
     applyStagedRecipe(staged!, destination, refuseExisting);
@@ -185,7 +184,7 @@ export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJso
   } finally {
     fs.rmSync(staged!.root, { recursive: true, force: true });
   }
-  if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
+  if (failure) throw failure;
 }
 function confirmMutation(question: string, yes: boolean): boolean {
   if (isJsonMode() && !yes) jsonErr(`${question} Use --yes for non-interactive operation.`);
@@ -201,16 +200,118 @@ function confirmMutation(question: string, yes: boolean): boolean {
   }
 }
 
-function printRecipeProposal(action: string, manifest: RecipeManifest, destination?: string): void {
+export interface RecipeChangeSummary {
+  additions: string[];
+  replacements: string[];
+  removals: string[];
+}
+
+interface NamedManifestItem {
+  key: string;
+  label: string;
+  value: unknown;
+}
+
+function manifestItems(manifest: RecipeManifest): NamedManifestItem[] {
+  const items: NamedManifestItem[] = [];
+  for (const dependency of manifest.dependencies ?? []) {
+    const scope = dependency.scope ?? 'default';
+    const prefix = dependency.prefix ? `:${dependency.prefix}` : '';
+    items.push({
+      key: `dependency:${dependency.manager}:${dependency.name}:${scope}${prefix}`,
+      label: `dependency ${dependency.manager}:${dependency.name} [${scope}]`,
+      value: dependency,
+    });
+  }
+  for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
+    for (const file of manifest.files?.[kind] ?? []) {
+      items.push({
+        key: `file:${kind}:${file.source}`,
+        label: `file ${file.source} → ${file.target}`,
+        value: file,
+      });
+    }
+  }
+  for (const check of manifest.verify ?? []) {
+    items.push({ key: `check:${check.name}`, label: `verification ${check.name}`, value: check });
+  }
+  for (const entry of manifest.entries) {
+    items.push({ key: `capability:${entry.area}.${entry.key}`, label: `capability ${entry.area}.${entry.key}`, value: entry });
+  }
+  for (const artifact of manifest.artifacts) {
+    items.push({ key: `artifact:${artifact}`, label: `artifact ${artifact}`, value: artifact });
+  }
+  return items;
+}
+
+export function recipeManifestChanges(previous: RecipeManifest | undefined, next: RecipeManifest): RecipeChangeSummary {
+  const oldItems = new Map((previous ? manifestItems(previous) : []).map((item) => [item.key, item]));
+  const newItems = new Map(manifestItems(next).map((item) => [item.key, item]));
+  const additions: string[] = [];
+  const replacements: string[] = [];
+  const removals: string[] = [];
+  for (const [key, item] of newItems) {
+    const old = oldItems.get(key);
+    if (!old) additions.push(item.label);
+    else if (JSON.stringify(old.value) !== JSON.stringify(item.value)) replacements.push(item.label);
+  }
+  for (const [key, item] of oldItems) if (!newItems.has(key)) removals.push(item.label);
+  return {
+    additions: additions.sort(),
+    replacements: replacements.sort(),
+    removals: removals.sort(),
+  };
+}
+
+interface GuestRecipeDiff {
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  protected?: string[];
+}
+
+function guestRecipeDiff(name: string, archive: string): GuestRecipeDiff | undefined {
+  if (!agentExists(name)) return undefined;
+  const agent = readAgentJson(name);
+  setSshKey(agentKeyPath(name));
+  if (!waitForSsh(agent.ssh_port, VM_USER, 1, 1)) return undefined;
+  const input = fs.openSync(archive, 'r');
+  try {
+    const result = spawnSync('ssh', sshArgs(agent, 'oc-state recipe diff --json'), {
+      stdio: [input, 'pipe', 'pipe'], encoding: 'utf8',
+    });
+    if ((result.status ?? 1) !== 0) return undefined;
+    const parsed = JSON.parse(String(result.stdout || '').trim()) as GuestRecipeDiff;
+    return parsed;
+  } catch {
+    return undefined;
+  } finally {
+    fs.closeSync(input);
+  }
+}
+
+function printRecipeProposal(action: string, manifest: RecipeManifest, destination?: string, changes?: RecipeChangeSummary, guestDiff?: GuestRecipeDiff): void {
   if (isJsonMode()) return;
   info(`${action}${destination ? ` '${destination}'` : ''}:`);
   info(`  recipe: ${manifest.name} (${manifest.id})`);
-  if (manifest.dependencies?.length) info(`  dependencies: ${manifest.dependencies.map((dependency) => `${dependency.manager}:${dependency.name}@${dependency.version}${dependency.scope ? ` [${dependency.scope}]` : ''}`).join(', ')}`);
-  for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
-    const files = manifest.files?.[kind] ?? [];
-    if (files.length) info(`  ${kind}: ${files.map((file) => `${file.source} → ${file.target}`).join(', ')}`);
+  if (guestDiff) {
+    const added = guestDiff.added ?? [];
+    const changed = guestDiff.changed ?? [];
+    const removed = guestDiff.removed ?? [];
+    const protectedState = guestDiff.protected ?? [];
+    if (added.length) info(`  additions: ${added.join(', ')}`);
+    if (changed.length) info(`  replacements: ${changed.join(', ')}`);
+    if (removed.length) info(`  removals: ${removed.join(', ')}`);
+    if (protectedState.length) info(`  preserved personal state: ${protectedState.join(', ')}`);
+    if (!added.length && !changed.length && !removed.length) info('  changes: none');
+  } else if (changes) {
+    if (changes.additions.length) info(`  additions: ${changes.additions.join(', ')}`);
+    if (changes.replacements.length) info(`  replacements: ${changes.replacements.join(', ')}`);
+    if (changes.removals.length) info(`  removals: ${changes.removals.join(', ')}`);
+    if (!changes.additions.length && !changes.replacements.length && !changes.removals.length) info('  changes: none');
+  } else {
+    info('  actual installed changes will be resolved after the target is loaded.');
   }
-  if (manifest.verify?.length) info(`  verification: ${manifest.verify.map((check) => check.name).join(', ')}`);
   if (manifest.unresolved?.length) info(`  unresolved reconstruction requirements: ${manifest.unresolved.length}`);
 }
 
@@ -277,7 +378,11 @@ export function registerRecipeCommand(program: Command): void {
         return;
       }
       if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
-      exportOperationalDirectory(agent, destination, true, name);
+      try {
+        exportOperationalDirectory(agent, destination, true, name);
+      } catch (error) {
+        jsonErr(error instanceof Error ? error.message : String(error));
+      }
       info(`Initialized operational recipe directory '${destination}'.`);
     });
 
@@ -294,8 +399,9 @@ export function registerRecipeCommand(program: Command): void {
         catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
         let failure: unknown;
         try {
-          printRecipeProposal('Proposed recipe revision', staged!.manifest, destination);
           const revising = fs.existsSync(destination) && fs.lstatSync(destination).isDirectory() && fs.readdirSync(destination).length > 0;
+          const existing = revising ? readDirectoryRecipe(destination) : undefined;
+          printRecipeProposal('Proposed recipe revision', staged!.manifest, destination, recipeManifestChanges(existing, staged!.manifest));
           if (revising && !confirmMutation(`Revise recipe '${destination}'?`, opts.yes === true)) return;
           applyStagedRecipe(staged!, destination, false);
         } catch (error) {
@@ -321,11 +427,21 @@ export function registerRecipeCommand(program: Command): void {
         if (!fs.existsSync(file) || !fs.lstatSync(file).isDirectory()) jsonErr('recipe apply requires a version 2 operational recipe directory');
         manifest = readDirectoryRecipe(file);
       } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
-      printRecipeProposal('Proposed recipe application', manifest!);
-      if (!confirmMutation(`Apply recipe '${manifest!.name}' to '${name}'?`, opts.yes === true)) return;
+      if (isJsonMode() && !opts.yes) jsonErr(`Apply recipe '${manifest!.name}' requires --yes in JSON mode.`);
+      let input: { path: string; manifest: RecipeManifest; cleanup: () => void } | undefined;
+      let failure: unknown;
       try {
+        input = localRecipeArchive(file);
+        const actual = guestRecipeDiff(name, input.path);
+        printRecipeProposal('Proposed recipe application', manifest!, undefined, undefined, actual);
+        if (!confirmMutation(`Apply recipe '${manifest!.name}' to '${name}'?`, opts.yes === true)) return;
         installDirectory(file, name, { createIfMissing: false });
-      } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+      } catch (error) {
+        failure = error;
+      } finally {
+        input?.cleanup();
+      }
+      if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
     });
 
   recipe.command('check <file> [name]')

@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
-  inspectVm, killPid, startVm, waitForShutdown, type VmStatus,
+  inspectVm, killPid, startVm, waitForShutdown, acquireVmOperationLock, type VmStatus,
 } from './vm.js';
 import { parseForwards } from './config.js';
 import { setJsonMode } from './output.js';
@@ -231,6 +231,29 @@ test('startVm: an existing start lock blocks a second launcher', () => {
   });
   assert.equal(started, false);
   assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
+});
+
+test('startVm: deletion or preservation reservation blocks a concurrent loader', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-operation-lock-'));
+  const pidFile = path.join(dir, 'qemu.pid');
+  const release = acquireVmOperationLock(pidFile);
+  assert.ok(release);
+  try {
+    const started = startVm({
+      disk: path.join(dir, 'disk.qcow2'),
+      sshPort: 29997,
+      pidFile,
+      monitorSock: path.join(dir, 'qemu-monitor.sock'),
+      credential: 'synthetic',
+      graphics: 'none',
+      kernelDir: kernelFixture(),
+    });
+    assert.equal(started, false);
+    assert.equal(fs.existsSync(`${pidFile}.operation.lock`), true);
+  } finally {
+    release!();
+  }
+  assert.equal(fs.existsSync(`${pidFile}.operation.lock`), false);
 });
 
 test('startVm: start-lock contention preserves stale tracking metadata', () => {

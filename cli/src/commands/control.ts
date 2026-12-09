@@ -426,6 +426,23 @@ export function registerControlCommands(program: Command): void {
       const agent = readAgentJson(name);
       const graphics: Graphics | undefined = opts.graphics;
 
+      const current = inspectVm({ pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name) });
+      if (current.state === 'unknown') jsonErr(`Cannot load '${name}' safely: ${current.detail}`);
+      if (current.state === 'running') {
+        if (!agent.graphics) jsonErr(`The graphics mode for legacy agent '${name}' is not recorded. Unload it, then load with --graphics gl, vnc, or none.`);
+        if (graphics && graphics !== agent.graphics) jsonErr('Cannot change the graphics mode of a loaded instance. A change requires unloading and loading the instance again.');
+        if (isJsonMode()) {
+          jsonOk({
+            name, ssh_port: agent.ssh_port, app_port: agent.app_port,
+            desktop_url: `http://localhost:${agent.app_port}`,
+            dev: opts.dev ?? false, graphics: agent.graphics, loaded: true, unchanged: true,
+          });
+        } else {
+          info(`'${name}' is already loaded (${agent.graphics}); no change made.`);
+        }
+        return;
+      }
+
       if (!isJsonMode()) {
         info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics ?? agent.graphics ?? 'unspecified'}] ` +
           `(SSH :${agent.ssh_port}, Desktop http://localhost:${agent.app_port}) ===`);

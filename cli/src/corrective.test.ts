@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { displayHarness, normalizeHarness } from './agent-factory.js';
 import { validatePreservationDestination } from './commands/agents.js';
+import { recipeManifestChanges } from './commands/recipe.js';
 
 test('harness compatibility: native is the public spelling and omarchy remains the guest spelling', () => {
   assert.equal(normalizeHarness('native'), 'omarchy');
@@ -36,4 +37,29 @@ test('preservation preflight: rejects instance paths, non-empty destinations and
     () => validatePreservationDestination(path.join(link, 'archive'), 'Home preservation destination'),
     /symbolic link/,
   );
+});
+
+test('recipe proposals: identify additions, replacements and removals', () => {
+  const base = {
+    format: 'fauxmarchy-shareable-recipe' as const,
+    version: 2 as const,
+    id: 'reviewer.recipe',
+    name: 'Reviewer',
+    entries: [{ area: 'software', key: 'shellcheck', value: '0.10', why: 'lint', verify: null, artifact: null }],
+    artifacts: [],
+    dependencies: [{ manager: 'pacman' as const, name: 'shellcheck', version: '0.10', scope: 'system' as const }],
+    files: { configuration: [], skills: [], integrations: [], artifacts: [] },
+    verify: [{ name: 'shellcheck', command: 'shellcheck --version' }],
+  };
+  const next = {
+    ...base,
+    dependencies: [{ manager: 'pacman' as const, name: 'shellcheck', version: '0.11', scope: 'system' as const }],
+    entries: [],
+    verify: [{ name: 'shellcheck', command: 'shellcheck --version && true' }],
+    files: { configuration: [], skills: [], integrations: [{ source: 'integrations/reviewer.json', target: '~/.config/reviewer.json', sha256: 'a'.repeat(64) }], artifacts: [] },
+  };
+  const changes = recipeManifestChanges(base, next);
+  assert.deepEqual(changes.additions, ['file integrations/reviewer.json → ~/.config/reviewer.json']);
+  assert.deepEqual(changes.replacements, ['dependency pacman:shellcheck [system]', 'verification shellcheck']);
+  assert.deepEqual(changes.removals, ['capability software.shellcheck']);
 });

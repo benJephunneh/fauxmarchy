@@ -138,6 +138,58 @@ function startLockPath(pidFile: string): string {
   return `${pidFile}.start.lock`;
 }
 
+function operationLockPath(pidFile: string): string {
+  return `${pidFile}.operation.lock`;
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/**
+ * Reserve the instance lifecycle for one host-side operation.
+ *
+ * Loading already has a short start lock, but deletion and preservation need a
+ * reservation that spans their preflight, confirmation, guest shutdown and
+ * disk operations. A dead owner is safe to clear; a live or unverifiable owner
+ * blocks the operation without touching its process.
+ */
+export function acquireVmOperationLock(pidFile: string): (() => void) | null {
+  const lock = operationLockPath(pidFile);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let fd: number;
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      fs.writeSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try { fs.rmSync(lock, { force: true }); } catch { /* best effort */ }
+      };
+    } catch (error) {
+      try { if (fd! !== undefined) fs.closeSync(fd!); } catch { /* ignore */ }
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null;
+      let owner: number | null = null;
+      try {
+        const parsed = Number.parseInt(fs.readFileSync(lock, 'utf8').trim(), 10);
+        if (Number.isInteger(parsed) && parsed > 0) owner = parsed;
+      } catch {
+        return null;
+      }
+      if (owner === null || processIsAlive(owner)) return null;
+      try { fs.rmSync(lock, { force: true }); } catch { return null; }
+    }
+  }
+  return null;
+}
+
 export function inspectVm(options: {
   pidFile: string;
   disk?: string;
@@ -396,18 +448,22 @@ interface StartVmOptions extends QemuArgsOptions {
 
 export function startVm(opts: StartVmOptions): boolean {
   const { pidFile, daemonize = true } = opts;
-
-  const before = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
-  if (before.state === 'running') {
-    if (!isJsonMode()) console.log(`Already running (pid ${before.pid}).`);
-    return true;
-  }
-  if (before.state === 'unknown') {
-    if (!isJsonMode()) console.error(`Refusing to start: ${before.detail}`);
+  const releaseOperation = acquireVmOperationLock(pidFile);
+  if (!releaseOperation) {
+    if (!isJsonMode()) console.error('Refusing to start: another instance lifecycle operation is in progress or unresolved.');
     return false;
   }
   let lockFd: number;
   try {
+    const before = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
+    if (before.state === 'running') {
+      if (!isJsonMode()) console.log(`Already running (pid ${before.pid}).`);
+      return true;
+    }
+    if (before.state === 'unknown') {
+      if (!isJsonMode()) console.error(`Refusing to start: ${before.detail}`);
+      return false;
+    }
     lockFd = fs.openSync(startLockPath(pidFile), 'wx', 0o600);
     fs.writeSync(lockFd, `${process.pid}\n`);
   } catch {
@@ -474,6 +530,7 @@ export function startVm(opts: StartVmOptions): boolean {
   } finally {
     try { fs.closeSync(lockFd); } catch { /* ignore */ }
     try { fs.rmSync(startLockPath(pidFile), { force: true }); } catch { /* ignore */ }
+    releaseOperation();
   }
 }
 

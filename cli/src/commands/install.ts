@@ -68,6 +68,8 @@ export interface DirectoryInstallOptions {
   allowFreshExisting?: boolean;
   /** Refuse to create a missing target (canonical recipe apply/check paths). */
   createIfMissing?: boolean;
+  /** Suppress the command result when a higher-level command owns the output. */
+  report?: boolean;
 }
 
 export function installDirectory(directory: string, name: string | undefined, opts: DirectoryInstallOptions = {}): void {
@@ -101,8 +103,10 @@ export function installDirectory(directory: string, name: string | undefined, op
     if (verified.status !== 0) throw new Error(`Recipe installed but functional verification failed in '${target}': ${verified.output.trim()}`);
     let functionality: unknown;
     try { functionality = JSON.parse(verified.output.trim()); } catch { throw new Error(`Recipe verification in '${target}' did not return JSON.`); }
-    if (isJsonMode()) jsonOk({ name: target, created: operation === 'install', recipe_id: manifest.id, archive_integrity: true, installed_functionality: functionality });
-    else info(`${operation === 'update' ? 'Updated' : 'Installed'} recipe '${manifest.name}' (${manifest.id}) in '${target}'; guest functionality verified.`);
+    if (opts.report !== false) {
+      if (isJsonMode()) jsonOk({ name: target, created: operation === 'install', recipe_id: manifest.id, archive_integrity: true, installed_functionality: functionality });
+      else info(`${operation === 'update' ? 'Updated' : 'Installed'} recipe '${manifest.name}' (${manifest.id}) in '${target}'; guest functionality verified.`);
+    }
   } finally {
     fs.rmSync(packed.archive, { force: true });
   }
