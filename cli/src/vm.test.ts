@@ -5,9 +5,10 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildMachineArgs, graphicsArgs, inputDeviceArgs, buildQemuArgs, credentialPayload,
-  inspectVm, killPid, startVm,
+  inspectVm, killPid, startVm, waitForShutdown, type VmStatus,
 } from './vm.js';
 import { parseForwards } from './config.js';
+import { setJsonMode } from './output.js';
 
 // These lock in the three things that silently "work" while producing a
 // unusable guest: no virgl, no keyboard, and a guest disk booted through
@@ -253,4 +254,27 @@ test('startVm: start-lock contention preserves stale tracking metadata', () => {
   assert.equal(fs.readFileSync(pidFile, 'utf8'), `${process.pid}\n`);
   assert.equal(fs.readFileSync(monitorSock, 'utf8'), 'synthetic monitor placeholder');
   assert.equal(fs.existsSync(`${pidFile}.start.lock`), true);
+});
+
+test('waitForShutdown: unresolved graceful shutdown never force-kills or removes tracking', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-shutdown-'));
+  const pidFile = path.join(dir, 'qemu.pid');
+  const monitorSock = path.join(dir, 'qemu-monitor.sock');
+  fs.writeFileSync(pidFile, '4321\n');
+  fs.writeFileSync(monitorSock, 'monitor\n');
+  const running: VmStatus = {
+    state: 'running', pid: 4321, detail: 'synthetic running guest',
+    diskLock: 'held', stalePidfile: false,
+  };
+
+  setJsonMode(true);
+  try {
+    assert.equal(waitForShutdown(pidFile, monitorSock, undefined, {
+      timeoutMs: 2, pollMs: 1, inspect: () => running,
+    }), false);
+  } finally {
+    setJsonMode(false);
+  }
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), '4321\n');
+  assert.equal(fs.readFileSync(monitorSock, 'utf8'), 'monitor\n');
 });

@@ -14,8 +14,8 @@ import { isJsonMode, jsonOk, jsonErr, info } from '../output.js';
 import { execUpCommand, syncStateTool } from './control.js';
 import { imageSize, homeUsed, usedPercent } from '../volume.js';
 import type { Graphics } from '../vm.js';
-import { createAgent, writeHarnessEnv, HARNESS_NAMES } from '../agent-factory.js';
-import { installDirectory } from './install.js';
+import { createAgent, writeHarnessEnv, HARNESS_NAMES, normalizeHarness, displayHarness } from '../agent-factory.js';
+import { installDirectory, verifyDirectory } from './install.js';
 import { unloadAgent } from './control.js';
 import { exportOperationalDirectory } from './recipe.js';
 import { readLine, confirm } from '../confirm.js';
@@ -23,7 +23,60 @@ import { readLine, confirm } from '../confirm.js';
 export { createAgent } from '../agent-factory.js';
 
 function sha256(file: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  try {
+    let bytes: number;
+    do {
+      bytes = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (bytes > 0) hash.update(buffer.subarray(0, bytes));
+    } while (bytes > 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function rejectSymlinkComponents(target: string, label: string): string {
+  const absolute = path.resolve(target);
+  const parsed = path.parse(absolute);
+  let current = parsed.root;
+  for (const component of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`${label} cannot pass through symbolic link '${current}'.`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return absolute;
+}
+
+function pathInside(parent: string, child: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+export function validatePreservationDestination(destination: string, label: string, sourceDirectory?: string): string {
+  const absolute = rejectSymlinkComponents(destination, label);
+  if (sourceDirectory && pathInside(sourceDirectory, absolute)) {
+    throw new Error(`${label} cannot be inside the instance directory '${path.resolve(sourceDirectory)}'.`);
+  }
+  if (fs.existsSync(absolute)) {
+    const stat = fs.lstatSync(absolute);
+    if (!stat.isDirectory()) throw new Error(`${label} is not a directory: ${destination}`);
+    if (fs.readdirSync(absolute).length) throw new Error(`Refusing to overwrite non-empty ${label.toLowerCase()}: ${destination}`);
+  }
+  return absolute;
+}
+
+function validatePreservationPaths(instanceDirectory: string, recipePath?: string, homePath?: string): void {
+  const recipe = recipePath ? validatePreservationDestination(recipePath, 'Recipe preservation destination', instanceDirectory) : undefined;
+  const home = homePath ? validatePreservationDestination(homePath, 'Home preservation destination', instanceDirectory) : undefined;
+  if (recipe && home && (pathInside(recipe, home) || pathInside(home, recipe))) {
+    throw new Error('Recipe and home preservation destinations must not overlap.');
+  }
 }
 
 function verifyQcow(file: string): void {
@@ -31,15 +84,13 @@ function verifyQcow(file: string): void {
   if (result.status !== 0) throw new Error(`qemu-img check failed for ${file}: ${String(result.stderr || result.stdout || '').trim()}`);
 }
 
-function preserveHomeVolume(source: string, destination: string): void {
-  if (fs.existsSync(destination)) {
-    if (!fs.lstatSync(destination).isDirectory()) throw new Error(`Home preservation destination is not a directory: ${destination}`);
-    if (fs.readdirSync(destination).length) throw new Error(`Refusing to overwrite non-empty home preservation destination: ${destination}`);
-  } else fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+export function preserveHomeVolume(source: string, destination: string): void {
+  const resolved = validatePreservationDestination(destination, 'Home preservation destination');
+  if (!fs.existsSync(resolved)) fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
 
   verifyQcow(source);
-  const target = path.join(destination, 'home.qcow2');
-  const temporary = path.join(destination, `.home-${process.pid}-${Date.now()}.qcow2`);
+  const target = path.join(resolved, 'home.qcow2');
+  const temporary = path.join(resolved, `.home-${process.pid}-${Date.now()}.qcow2`);
   fs.copyFileSync(source, temporary);
   try {
     const sourceDigest = sha256(source);
@@ -47,7 +98,7 @@ function preserveHomeVolume(source: string, destination: string): void {
     if (sourceDigest !== copiedDigest) throw new Error('home volume SHA-256 differs between source and preserved copy');
     fs.renameSync(temporary, target);
     verifyQcow(target);
-    fs.writeFileSync(path.join(destination, 'SHA256SUMS'), `${copiedDigest}  home.qcow2\n`, { mode: 0o600 });
+    fs.writeFileSync(path.join(resolved, 'SHA256SUMS'), `${copiedDigest}  home.qcow2\n`, { mode: 0o600 });
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
@@ -64,7 +115,7 @@ export function registerAgentCommands(program: Command): void {
     .option('-r, --recipe <path>', 'Create from an operational recipe directory')
     .option('--dev', 'Mount services/ via 9p (dev mode)')
     .option('-g, --graphics <mode>', 'gl | vnc | none')
-    .option('--harness <name>', 'Main-session harness: pi | hermes | codex | omarchy', 'codex')
+    .option('--harness <name>', 'Main-session harness: native | pi | hermes | codex', 'codex')
     .option('--home <path>', 'Copy an existing home volume into the new agent')
     .option('--home-ref <path>', 'Attach an existing home volume where it lives, without copying it')
     .action((name: string, opts: { load?: boolean; open?: boolean; recipe?: string; dev?: boolean; graphics?: Graphics; harness?: string; home?: string; homeRef?: string }) => {
@@ -83,7 +134,18 @@ export function registerAgentCommands(program: Command): void {
             allowFreshExisting: true,
           });
         } catch (error) {
-          jsonErr(error instanceof Error ? error.message : String(error));
+          const message = error instanceof Error ? error.message : String(error);
+          let state = 'partially created and its state could not be inspected';
+          if (agentExists(name)) {
+            const partial = readAgentJson(name);
+            const vm = inspectVm({ pidFile: pidfilePath(name), disk: partial.disk, monitorSock: monitorSockPath(name) });
+            state = vm.state === 'running'
+              ? 'partially created and remains loaded'
+              : vm.state === 'stopped'
+                ? 'partially created and is unloaded'
+                : `partially created with unresolved runtime state (${vm.detail})`;
+          }
+          jsonErr(`${message} Recipe creation failed; '${name}' is ${state}. No automatic deletion was attempted.`);
         }
         if (!requestedLoad) unloadAgent(name);
       } else if (requestedLoad) {
@@ -150,7 +212,7 @@ export function registerAgentCommands(program: Command): void {
         jsonOk({ name: target, created: creating, harness: data.harness ?? 'codex', desktop_url: desktop, window: opts.window !== false });
         return;
       }
-      if (creating) info(`Created agent '${target}' on the ${data.harness ?? 'codex'} harness.`);
+      if (creating) info(`Created agent '${target}' on the ${displayHarness(data.harness ?? 'codex')} harness.`);
       info(`  SSH:      ssh -i ${agentKeyPath(target)} -p ${data.ssh_port} ${VM_USER}@localhost`);
       info(`  Desktop:  ${desktop}`);
 
@@ -192,19 +254,30 @@ export function registerAgentCommands(program: Command): void {
         if (!homePath) jsonErr('A home preservation destination is required when preservation is selected.');
       }
       if (homePath && !fs.existsSync(sourceHome)) jsonErr(`Agent '${name}' has no separate home volume to preserve.`);
+      try {
+        validatePreservationPaths(agentDir(name), recipePath, homePath);
+      } catch (error) {
+        jsonErr(error instanceof Error ? error.message : String(error));
+      }
+
+      // Resolve all non-mutating preconditions before the final confirmation.
+      // In particular, an operational recipe needs a running guest, and a
+      // preservation failure must never be discovered after unload has begun.
+      const status = inspectVm({ pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name) });
+      if (status.state === 'unknown') jsonErr(`Cannot delete '${name}' safely: ${status.detail}`);
+      if (recipePath && status.state !== 'running') jsonErr(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
       if (!confirm(`Delete instance '${name}'?`)) {
         info('Operation cancelled. No changes made.');
         return;
       }
 
-      const status = inspectVm({ pidFile: pidfilePath(name), disk: record.disk, monitorSock: monitorSockPath(name) });
-      if (status.state === 'unknown') jsonErr(`Cannot delete '${name}' safely: ${status.detail}`);
       try {
         if (recipePath) {
           if (!status || status.state !== 'running') throw new Error(`Cannot export recipe from '${name}'; load it first so its selected state is available.`);
           setSshKey(agentKeyPath(name));
           if (!syncStateTool(name)) throw new Error(`Could not deploy the current state tool into '${name}'.`);
           exportOperationalDirectory(record, recipePath, true, name);
+          verifyDirectory(recipePath, name);
           info(`Verified recipe preserved at ${recipePath}`);
         }
         if (status.state === 'running') unloadAgent(name);
@@ -337,7 +410,7 @@ export function registerAgentCommands(program: Command): void {
             status: vm.state,
             ...(vm.state === 'unknown' ? { lifecycle: vm.detail, disk_lock: vm.diskLock } : {}),
             harness: data.harness ?? 'pi',
-            graphics: data.graphics ?? 'gl',
+            graphics: data.graphics ?? null,
             ssh_port: data.ssh_port,
             app_port: data.app_port,
             desktop_url: `http://localhost:${data.app_port}`,
@@ -371,8 +444,8 @@ export function registerAgentCommands(program: Command): void {
         console.log(lineWithGraphics([
           data.name,
           status,
-          data.harness ?? 'pi',
-          data.graphics ?? 'gl',
+          displayHarness(data.harness),
+          data.graphics ?? 'unspecified',
           `:${data.ssh_port}`,
           `:${data.app_port}`,
           `http://localhost:${data.app_port}`,
@@ -386,7 +459,7 @@ export function registerAgentCommands(program: Command): void {
    */
   program
     .command('harness <name> [harness]')
-    .description('Show or change the harness that runs an agent (pi, hermes, omarchy)')
+    .description('Show or change the harness that runs an agent (native, pi, hermes, codex)')
     .option('--restart', 'Restart the guest service so a change takes effect')
     .action((name: string, harness: string | undefined, opts: { restart?: boolean }) => {
       if (!agentExists(name)) {
@@ -400,20 +473,21 @@ export function registerAgentCommands(program: Command): void {
         if (isJsonMode()) {
           jsonOk({ name, harness: current, running: isRunning(pidfilePath(name)) });
         } else {
-          info(`${name}: harness is ${current}`);
-          info('Change it with: open-computer harness <name> <pi|hermes|omarchy> --restart');
+          info(`${name}: harness is ${displayHarness(current)}`);
+          info('Change it with: fauxmarchy harness <name> <native|pi|hermes|codex> --restart');
         }
         return;
       }
 
-      if (!HARNESS_NAMES.includes(harness)) {
-        jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
+      const normalized = normalizeHarness(harness);
+      if (!HARNESS_NAMES.includes(normalized)) {
+        jsonErr(`Unknown harness '${harness}'. Choose one of: native, pi, hermes, codex (omarchy is retained as a legacy alias).`);
         return;
       }
 
       const running = isRunning(pidfilePath(name));
-      updateAgentJson(name, { harness });
-      writeHarnessEnv(name, harness);
+      updateAgentJson(name, { harness: normalized });
+      writeHarnessEnv(name, normalized);
 
       let restarted = false;
       if (running) {
@@ -435,11 +509,11 @@ export function registerAgentCommands(program: Command): void {
       }
 
       if (isJsonMode()) {
-        jsonOk({ name, harness, previous: current, running, restarted });
+        jsonOk({ name, harness: normalized, previous: current, running, restarted });
         return;
       }
 
-      info(`${name}: harness ${current} → ${harness}`);
+      info(`${name}: harness ${displayHarness(current)} → ${displayHarness(normalized)}`);
       if (restarted) {
         info('Service restarted; the next prompt runs on the new harness.');
       } else if (running) {

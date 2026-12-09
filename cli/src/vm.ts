@@ -6,6 +6,7 @@ import {
   kernelPath, resolveQemuBinary, resolveQemuImgBinary,
 } from './config.js';
 import { sshRun } from './ssh.js';
+import { isJsonMode } from './output.js';
 
 // ── Process helpers ──────────────────────────────────────────────────────────
 
@@ -398,11 +399,11 @@ export function startVm(opts: StartVmOptions): boolean {
 
   const before = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
   if (before.state === 'running') {
-    console.log(`Already running (pid ${before.pid}).`);
+    if (!isJsonMode()) console.log(`Already running (pid ${before.pid}).`);
     return true;
   }
   if (before.state === 'unknown') {
-    console.error(`Refusing to start: ${before.detail}`);
+    if (!isJsonMode()) console.error(`Refusing to start: ${before.detail}`);
     return false;
   }
   let lockFd: number;
@@ -410,7 +411,7 @@ export function startVm(opts: StartVmOptions): boolean {
     lockFd = fs.openSync(startLockPath(pidFile), 'wx', 0o600);
     fs.writeSync(lockFd, `${process.pid}\n`);
   } catch {
-    console.error('Refusing to start: another start is in progress or its state is unresolved.');
+    if (!isJsonMode()) console.error('Refusing to start: another start is in progress or its state is unresolved.');
     return false;
   }
 
@@ -419,11 +420,11 @@ export function startVm(opts: StartVmOptions): boolean {
     // before this process acquired it.
     const current = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
     if (current.state === 'running') {
-      console.log(`Already running (pid ${current.pid}).`);
+      if (!isJsonMode()) console.log(`Already running (pid ${current.pid}).`);
       return true;
     }
     if (current.state === 'unknown') {
-      console.error(`Refusing to start: ${current.detail}`);
+      if (!isJsonMode()) console.error(`Refusing to start: ${current.detail}`);
       return false;
     }
     // Tracking metadata is shared state. Do not remove it until the exclusive
@@ -438,14 +439,14 @@ export function startVm(opts: StartVmOptions): boolean {
 
     if (daemonize) {
       const result = spawnSync(binary, [...args, '-daemonize'], { encoding: 'utf8', stdio: 'pipe' });
-      if (result.stdout) process.stdout.write(result.stdout);
-      if (result.stderr) process.stderr.write(result.stderr);
+      if (!isJsonMode() && result.stdout) process.stdout.write(result.stdout);
+      if (!isJsonMode() && result.stderr) process.stderr.write(result.stderr);
       if (result.status !== 0) {
         const afterFailure = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
         if (afterFailure.state === 'unknown') {
-          console.error(`QEMU did not start cleanly; ${afterFailure.detail}`);
+          if (!isJsonMode()) console.error(`QEMU did not start cleanly; ${afterFailure.detail}`);
         } else {
-          console.error('Failed to start QEMU.');
+          if (!isJsonMode()) console.error('Failed to start QEMU.');
         }
         return false;
       }
@@ -458,7 +459,7 @@ export function startVm(opts: StartVmOptions): boolean {
     while (Date.now() - started < 5000) {
       const status = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
       if (status.state === 'running') {
-        console.log(`Started (pid ${status.pid}).`);
+        if (!isJsonMode()) console.log(`Started (pid ${status.pid}).`);
         return true;
       }
       // Busy-wait for the pidfile; a five-second window is cheap.
@@ -466,7 +467,7 @@ export function startVm(opts: StartVmOptions): boolean {
     }
 
     const after = inspectVm({ pidFile, disk: opts.disk, monitorSock: opts.monitorSock });
-    console.error(after.state === 'unknown'
+    if (!isJsonMode()) console.error(after.state === 'unknown'
       ? `Failed to start with VM state unresolved: ${after.detail}`
       : 'Failed to start (QEMU identity not found after 5s).');
     return false;
@@ -544,29 +545,37 @@ export function formatBytes(bytes: number): string {
 
 // ── Graceful shutdown ────────────────────────────────────────────────────────
 
+export interface WaitForShutdownOptions {
+  /** Test hook; production uses inspectVm and the normal grace period. */
+  inspect?: () => VmStatus;
+  timeoutMs?: number;
+  pollMs?: number;
+}
+
 export function waitForShutdown(
   pidFile: string,
   monitorSock: string,
   sshPort?: number,
+  options: WaitForShutdownOptions = {},
 ): boolean {
-  const identity = identityFor(pidFile, undefined, monitorSock);
-  const initial = inspectVm({ pidFile, monitorSock });
+  const inspect = options.inspect ?? (() => inspectVm({ pidFile, monitorSock }));
+  const initial = inspect();
   if (initial.state === 'stopped') {
     if (initial.stalePidfile) fs.rmSync(pidFile, { force: true });
     removeMonitorSock(monitorSock);
-    process.stdout.write(' stopped.\n');
+    if (!isJsonMode()) process.stdout.write(' stopped.\n');
     return true;
   }
   if (initial.state === 'unknown') {
-    process.stderr.write(`\nCannot shut down safely: ${initial.detail}\n`);
+    if (!isJsonMode()) process.stderr.write(`\nCannot shut down safely: ${initial.detail}\n`);
     return false;
   }
   if (sshPort !== undefined) {
-    process.stdout.write('Shutting down via SSH...');
+    if (!isJsonMode()) process.stdout.write('Shutting down via SSH...');
     sshRun(sshPort, VM_USER, 'sudo shutdown -h now', { silent: true });
   } else {
     // Fallback: ACPI power-down via the QEMU monitor socket.
-    process.stdout.write('Sending ACPI shutdown...');
+    if (!isJsonMode()) process.stdout.write('Sending ACPI shutdown...');
     try {
       spawnSync('sh', ['-c', `echo system_powerdown | socat - UNIX-CONNECT:${monitorSock}`], {
         stdio: 'pipe',
@@ -577,25 +586,24 @@ export function waitForShutdown(
   // An Omarchy guest takes ~50s to power off (snapshot sync and plymouth).
   // M2 disables the snapshot hook, but the CLI must not force-kill a clean
   // shutdown in the meantime.
-  const deadline = Date.now() + 120_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const pollMs = options.pollMs ?? 1000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const status = inspectVm({ pidFile, monitorSock });
+    const status = inspect();
     if (status.state === 'stopped') {
-      process.stdout.write(' stopped.\n');
+      if (!isJsonMode()) process.stdout.write(' stopped.\n');
       fs.rmSync(pidFile, { force: true });
       removeMonitorSock(monitorSock);
       return true;
     }
-    process.stdout.write('.');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    if (!isJsonMode()) process.stdout.write('.');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollMs);
   }
 
-  process.stdout.write(' force-killing.\n');
-  const killed = killPid(pidFile, identity.disk, monitorSock);
-  if (!killed) {
-    process.stderr.write('QEMU did not terminate; retaining pidfile and monitor socket for recovery.\n');
-    return false;
-  }
-  removeMonitorSock(monitorSock);
-  return true;
+  // Graceful unload is deliberately not a disguised kill. The caller may be
+  // preserving a home volume or compacting an overlay, so an unresolved guest
+  // must retain its tracking metadata and block every destructive follow-up.
+  if (!isJsonMode()) process.stdout.write(' unresolved.\n');
+  return false;
 }

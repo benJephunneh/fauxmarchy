@@ -12,6 +12,16 @@ import type { Graphics } from './vm.js';
 
 const HARNESS_NAMES = ['pi', 'hermes', 'codex', 'omarchy'];
 
+/** `native` is the public name; `omarchy` remains the guest/config spelling. */
+export function normalizeHarness(value: string): string {
+  return value === 'native' ? 'omarchy' : value;
+}
+
+export function displayHarness(value: string | undefined): string {
+  const normalized = normalizeHarness(value ?? 'pi');
+  return normalized === 'omarchy' ? 'Omarchy native' : normalized;
+}
+
 function createAgentKey(dir: string): void {
   const key = `${dir}/id_ed25519`;
   if (fs.existsSync(key)) return;
@@ -26,7 +36,7 @@ function writeHarnessEnv(name: string, harness: string): void {
     lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => !line.startsWith('AGENT_HARNESS='));
   }
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  lines.push(`AGENT_HARNESS=${harness}`);
+  lines.push(`AGENT_HARNESS=${normalizeHarness(harness)}`);
   fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
 }
 
@@ -46,8 +56,8 @@ export function createAgent(name: string, opts: CreateOptions = {}) {
   const dir = agentDir(name);
   const index = nextIndex();
   fs.mkdirSync(dir, { recursive: true });
-  const harness = opts.harness ?? 'codex';
-  if (!HARNESS_NAMES.includes(harness)) jsonErr(`Unknown harness '${harness}'. Choose one of: ${HARNESS_NAMES.join(', ')}.`);
+  const harness = normalizeHarness(opts.harness ?? 'codex');
+  if (!HARNESS_NAMES.includes(harness)) jsonErr(`Unknown harness '${opts.harness}'. Choose one of: native, pi, hermes, codex (omarchy is retained as a legacy alias).`);
 
   if (!qemuImgCreate(`${dir}/disk.qcow2`, BASE_DISK, DISK_SIZE)) jsonErr('qemu-img create failed (overlay not created).');
   const homeDisk = `${dir}/home.qcow2`;

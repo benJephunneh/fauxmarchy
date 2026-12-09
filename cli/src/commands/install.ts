@@ -15,24 +15,24 @@ import { packRecipeDirectory, readDirectoryRecipe, type RecipeManifest } from '.
 function agentName(manifest: RecipeManifest, directory: string): string {
   const source = manifest.name || path.basename(path.resolve(directory));
   const name = source.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
-  if (!name) jsonErr('recipe name cannot be converted into an agent name; pass an explicit name');
+  if (!name) throw new Error('recipe name cannot be converted into an agent name; pass an explicit name');
   return name;
 }
 
 function ensureRunning(name: string, opts: { graphics?: 'gl' | 'vnc' | 'none'; harness?: string }, create = true): ReturnType<typeof readAgentJson> {
-  if (!agentExists(name) && !create) jsonErr(`Agent '${name}' not found; verification never creates agents.`);
+  if (!agentExists(name) && !create) throw new Error(`Agent '${name}' not found; verification never creates agents.`);
   if (!agentExists(name)) {
     // createAgent always attaches a fresh home volume to the already provisioned
     // golden image. This keeps the recipe flow on the existing lifecycle path and
     // never creates a second provisioning implementation.
-    createAgent(name, { harness: opts.harness ?? 'codex' });
+    createAgent(name, { harness: opts.harness ?? 'codex', graphics: opts.graphics });
   }
   const agent = readAgentJson(name);
   setSshKey(agentKeyPath(name));
   if (!isRunning(pidfilePath(name)) && !execUpCommand(name, { graphics: opts.graphics, dev: false })) {
-    jsonErr(`Could not start '${name}'.`);
+    throw new Error(`Could not start '${name}'.`);
   }
-  if (!waitForSsh(agent.ssh_port, VM_USER, 30, 2)) jsonErr(`Agent '${name}' did not become reachable over SSH.`);
+  if (!waitForSsh(agent.ssh_port, VM_USER, 30, 2)) throw new Error(`Agent '${name}' did not become reachable over SSH.`);
   return agent;
 }
 
@@ -75,30 +75,34 @@ export function installDirectory(directory: string, name: string | undefined, op
   const target = name ?? agentName(manifest, directory);
   const existed = agentExists(target);
   const agent = ensureRunning(target, opts, opts.createIfMissing !== false);
-  if (!syncStateTool(target)) jsonErr(`Could not deploy the current state tool into '${target}'.`);
+  if (!syncStateTool(target)) throw new Error(`Could not deploy the current state tool into '${target}'.`);
+  let installedId: string | undefined;
   if (existed) {
     const status = spawnSync('ssh', sshArgs(agent, 'oc-state recipe status --json'), {
       stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
     });
-    if ((status.status ?? 1) !== 0) jsonErr(`Could not inspect the installed recipe in '${target}'.`);
+    if ((status.status ?? 1) !== 0) throw new Error(`Could not inspect the installed recipe in '${target}'.`);
     const output = String(status.stdout || '').trim();
     let installed: { id?: string } | null = null;
     try { installed = output && output !== 'null' ? JSON.parse(output) : null; }
-    catch { jsonErr(`Installed recipe status in '${target}' did not return JSON.`); }
-    if (!installed?.id && !opts.allowFreshExisting) jsonErr(`Agent '${target}' has no installed operational recipe; refusing an implicit update. Choose a fresh name.`);
-    if (installed?.id && installed.id !== manifest.id) jsonErr(`Agent '${target}' belongs to recipe '${installed.id}', not '${manifest.id}'; refusing to overwrite an unrelated agent.`);
+    catch { throw new Error(`Installed recipe status in '${target}' did not return JSON.`); }
+    if (!installed?.id && !opts.allowFreshExisting) throw new Error(`Agent '${target}' has no installed operational recipe; refusing an implicit update. Choose a fresh name.`);
+    if (installed?.id && installed.id !== manifest.id) throw new Error(`Agent '${target}' belongs to recipe '${installed.id}', not '${manifest.id}'; refusing to overwrite an unrelated agent.`);
+    installedId = installed?.id;
   }
   const packed = pack(directory);
+  // A freshly created host record is not an installed recipe. It must take
+  // the guest's install path even though agent.json already exists.
+  const operation = installedId ? 'update' : 'install';
   try {
-    const operation = existed ? 'update' : 'install';
     const installed = sendArchive(agent, `oc-state recipe ${operation}`, packed.archive);
-    if (installed.status !== 0) jsonErr(`Could not ${operation} recipe into '${target}': ${installed.output.trim()}`);
+    if (installed.status !== 0) throw new Error(`Could not ${operation} recipe into '${target}': ${installed.output.trim()}`);
     const verified = sendArchive(agent, 'oc-state recipe functional-verify --json', packed.archive);
-    if (verified.status !== 0) jsonErr(`Recipe installed but functional verification failed in '${target}': ${verified.output.trim()}`);
+    if (verified.status !== 0) throw new Error(`Recipe installed but functional verification failed in '${target}': ${verified.output.trim()}`);
     let functionality: unknown;
-    try { functionality = JSON.parse(verified.output.trim()); } catch { jsonErr(`Recipe verification in '${target}' did not return JSON.`); }
-    if (isJsonMode()) jsonOk({ name: target, created: !existed, recipe_id: manifest.id, archive_integrity: true, installed_functionality: functionality });
-    else info(`${existed ? 'Updated' : 'Installed'} recipe '${manifest.name}' (${manifest.id}) in '${target}'; guest functionality verified.`);
+    try { functionality = JSON.parse(verified.output.trim()); } catch { throw new Error(`Recipe verification in '${target}' did not return JSON.`); }
+    if (isJsonMode()) jsonOk({ name: target, created: operation === 'install', recipe_id: manifest.id, archive_integrity: true, installed_functionality: functionality });
+    else info(`${operation === 'update' ? 'Updated' : 'Installed'} recipe '${manifest.name}' (${manifest.id}) in '${target}'; guest functionality verified.`);
   } finally {
     fs.rmSync(packed.archive, { force: true });
   }
@@ -113,11 +117,11 @@ export function verifyDirectory(directory: string, name?: string, opts: { graphi
       return;
     }
     const agent = ensureRunning(name, opts, false);
-    if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
+    if (!syncStateTool(name)) throw new Error(`Could not deploy the current state tool into '${name}'.`);
     const result = sendArchive(agent, 'oc-state recipe functional-verify --json', packed.archive);
-    if (result.status !== 0) jsonErr(`Guest functionality verification failed: ${result.output.trim()}`);
+    if (result.status !== 0) throw new Error(`Guest functionality verification failed: ${result.output.trim()}`);
     let functionality: unknown;
-    try { functionality = JSON.parse(result.output.trim()); } catch { jsonErr('Guest functionality verification did not return JSON.'); }
+    try { functionality = JSON.parse(result.output.trim()); } catch { throw new Error('Guest functionality verification did not return JSON.'); }
     if (isJsonMode()) jsonOk({ archive_integrity: true, installed_functionality: functionality });
     else info(`Recipe archive integrity and installed functionality are valid in '${name}'.`);
   } finally {
@@ -128,7 +132,7 @@ export function verifyDirectory(directory: string, name?: string, opts: { graphi
 export function registerInstallCommand(program: Command): void {
   program.command('install [directory] [name]', { hidden: true })
     .description('Create or update an agent from a version 2 recipe directory (defaults to .)')
-    .option('--graphics <mode>', 'gl | vnc | none', 'gl')
+    .option('--graphics <mode>', 'gl | vnc | none (otherwise use the saved instance preference)')
     .option('--harness <name>', 'Harness for a newly created agent', 'codex')
     .action((directory: string | undefined, name: string | undefined, opts: { graphics?: 'gl' | 'vnc' | 'none'; harness?: string }) => {
       try { installDirectory(directory ?? '.', name, opts); } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }

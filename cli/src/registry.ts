@@ -8,7 +8,7 @@ import type { Graphics } from './vm.js';
 export interface AgentJson {
   name: string;
   index: number;
-  /** Main-session harness: pi (default), hermes, or omarchy. */
+  /** Main-session harness: pi, hermes, codex, or omarchy (native compatibility spelling). */
   harness?: string;
   /** Saved QEMU/display mode used when the instance is loaded or opened. */
   graphics?: Graphics;

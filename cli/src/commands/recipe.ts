@@ -65,24 +65,15 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
-  let existing: RecipeManifest | undefined;
-  if (fs.existsSync(destination)) {
-    if (!fs.lstatSync(destination).isDirectory()) jsonErr(`Recipe destination is not a directory: ${destination}`);
-    if (fs.readdirSync(destination).length) {
-      if (refuseExisting) jsonErr(`Refusing to overwrite non-empty recipe directory '${destination}'.`);
-      try {
-        existing = readDirectoryRecipe(destination);
-      } catch (error) {
-        jsonErr(`Recipe directory '${destination}' cannot be refreshed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  } else {
-    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-  }
+interface StagedRecipe {
+  root: string;
+  materialized: string;
+  manifest: RecipeManifest;
+}
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fauxmarchy-recipe-export-'));
-  const archive = path.join(tempRoot, 'recipe.tar.zst');
+function stageOperationalDirectory(agent: ReturnType<typeof readAgentJson>, draftName?: string): StagedRecipe {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fauxmarchy-recipe-export-'));
+  const archive = path.join(root, 'recipe.tar.zst');
   let fd: number | undefined;
   try {
     fd = fs.openSync(archive, 'wx', 0o600);
@@ -90,39 +81,137 @@ export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJso
     const result = spawnSync('ssh', sshArgs(agent, command), {
       stdio: ['ignore', fd, 'inherit'],
     });
-    if ((result.status ?? 1) !== 0) jsonErr(`Could not export an operational recipe from '${agent.name}'.`);
+    if ((result.status ?? 1) !== 0) throw new Error(`Could not export an operational recipe from '${agent.name}'.`);
     fs.closeSync(fd);
     fd = undefined;
     const manifest = verifyRecipeArchive(archive);
-    if (manifest.version !== 2) jsonErr(`Agent '${agent.name}' exported a legacy recipe; an operational directory recipe is required.`);
-    const materialized = path.join(tempRoot, 'recipe');
+    if (manifest.version !== 2) throw new Error(`Agent '${agent.name}' exported a legacy recipe; an operational directory recipe is required.`);
+    const materialized = path.join(root, 'recipe');
     fs.mkdirSync(materialized, { mode: 0o700 });
     const extract = spawnSync('tar', [
       '--zstd', '--extract', '--file', archive, '--directory', materialized,
       '--no-same-owner', '--no-same-permissions', '--no-overwrite-dir',
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (extract.status !== 0) jsonErr(`Could not materialise the operational recipe directory: ${String(extract.stderr || 'tar failed').trim()}`);
-    const next = readDirectoryRecipe(materialized);
-    if (existing && existing.id !== next.id) {
-      jsonErr(`Recipe directory '${destination}' belongs to '${existing.id}', not '${next.id}'; refusing to overwrite an unrelated recipe.`);
-    }
-    if (existing) {
-      for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
-        for (const file of existing.files?.[kind] ?? []) fs.rmSync(path.join(destination, file.source), { force: true });
-      }
-      for (const hash of existing.artifacts) fs.rmSync(path.join(destination, 'blobs', hash), { force: true });
-    }
-    fs.cpSync(materialized, destination, { recursive: true, force: true });
-    readDirectoryRecipe(destination);
-  } finally {
+    if (extract.status !== 0) throw new Error(`Could not materialise the operational recipe directory: ${String(extract.stderr || 'tar failed').trim()}`);
+    return { root, materialized, manifest: readDirectoryRecipe(materialized) };
+  } catch (error) {
     if (fd !== undefined) fs.closeSync(fd);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+    throw error;
   }
 }
 
-function confirmMutation(question: string, yes: boolean): void {
+function materializedFiles(directory: string): string[] {
+  const result: string[] = [];
+  function walk(current: string, relative: string): void {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const rel = relative ? `${relative}/${entry.name}` : entry.name;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (entry.isFile()) result.push(rel);
+    }
+  }
+  walk(directory, '');
+  return result;
+}
+
+function assertRecipeDestination(destination: string, refuseExisting: boolean): RecipeManifest | undefined {
+  const absolute = path.resolve(destination);
+  const parsed = path.parse(absolute);
+  let current = parsed.root;
+  for (const component of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`Recipe destination cannot pass through symbolic link '${current}'.`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  let existing: RecipeManifest | undefined;
+  if (fs.existsSync(destination)) {
+    if (!fs.lstatSync(destination).isDirectory()) throw new Error(`Recipe destination is not a directory: ${destination}`);
+    if (fs.readdirSync(destination).length) {
+      if (refuseExisting) throw new Error(`Refusing to overwrite non-empty recipe directory '${destination}'.`);
+      try {
+        existing = readDirectoryRecipe(destination);
+      } catch (error) {
+        throw new Error(`Recipe directory '${destination}' cannot be refreshed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  } else {
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+  }
+  return existing;
+}
+
+function applyStagedRecipe(staged: StagedRecipe, destination: string, refuseExisting: boolean): void {
+  const existing = assertRecipeDestination(destination, refuseExisting);
+  if (existing && existing.id !== staged.manifest.id) {
+    throw new Error(`Recipe directory '${destination}' belongs to '${existing.id}', not '${staged.manifest.id}'; refusing to overwrite an unrelated recipe.`);
+  }
+
+  // A checked-out recipe repository may contain README, CI, or other unrelated
+  // files. Only paths already owned by this recipe may be replaced during a
+  // revision; a newly selected capability must not silently overwrite them.
+  if (existing) {
+    const owned = new Set<string>(['recipe.json']);
+    for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
+      for (const file of existing.files?.[kind] ?? []) owned.add(file.source);
+    }
+    for (const hash of existing.artifacts) owned.add(`blobs/${hash}`);
+    for (const file of materializedFiles(staged.materialized)) {
+      if (fs.existsSync(path.join(destination, file)) && !owned.has(file)) {
+        throw new Error(`Recipe export would overwrite an unrelated file '${path.join(destination, file)}'; choose a fresh destination or reconcile it first.`);
+      }
+    }
+    for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
+      for (const file of existing.files?.[kind] ?? []) fs.rmSync(path.join(destination, file.source), { force: true });
+    }
+    for (const hash of existing.artifacts) fs.rmSync(path.join(destination, 'blobs', hash), { force: true });
+  }
+  fs.cpSync(staged.materialized, destination, { recursive: true, force: true });
+  readDirectoryRecipe(destination);
+}
+
+export function exportOperationalDirectory(agent: ReturnType<typeof readAgentJson>, destination: string, refuseExisting: boolean, draftName?: string): void {
+  let staged: StagedRecipe;
+  try { staged = stageOperationalDirectory(agent, draftName); }
+  catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+  let failure: unknown;
+  try {
+    applyStagedRecipe(staged!, destination, refuseExisting);
+  } catch (error) {
+    failure = error;
+  } finally {
+    fs.rmSync(staged!.root, { recursive: true, force: true });
+  }
+  if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
+}
+function confirmMutation(question: string, yes: boolean): boolean {
   if (isJsonMode() && !yes) jsonErr(`${question} Use --yes for non-interactive operation.`);
-  requireConfirmation(question, yes);
+  try {
+    requireConfirmation(question, yes);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Operation cancelled. No changes made.') {
+      info(error.message);
+      return false;
+    }
+    throw error;
+  }
+}
+
+function printRecipeProposal(action: string, manifest: RecipeManifest, destination?: string): void {
+  if (isJsonMode()) return;
+  info(`${action}${destination ? ` '${destination}'` : ''}:`);
+  info(`  recipe: ${manifest.name} (${manifest.id})`);
+  if (manifest.dependencies?.length) info(`  dependencies: ${manifest.dependencies.map((dependency) => `${dependency.manager}:${dependency.name}@${dependency.version}${dependency.scope ? ` [${dependency.scope}]` : ''}`).join(', ')}`);
+  for (const kind of ['configuration', 'skills', 'integrations', 'artifacts'] as const) {
+    const files = manifest.files?.[kind] ?? [];
+    if (files.length) info(`  ${kind}: ${files.map((file) => `${file.source} → ${file.target}`).join(', ')}`);
+  }
+  if (manifest.verify?.length) info(`  verification: ${manifest.verify.map((check) => check.name).join(', ')}`);
+  if (manifest.unresolved?.length) info(`  unresolved reconstruction requirements: ${manifest.unresolved.length}`);
 }
 
 function recipeDiff(name: string, file: string): void {
@@ -197,17 +286,28 @@ export function registerRecipeCommand(program: Command): void {
     .option('-y, --yes', 'Skip the confirmation when revising an existing recipe')
     .action((name: string, destination: string | undefined, opts: { yes?: boolean }) => {
       if (isJsonMode()) jsonErr('recipe export is a binary stream and cannot use --json');
-      if (destination && !destination.endsWith('.tar.zst') && fs.existsSync(destination) && fs.lstatSync(destination).isDirectory() && fs.readdirSync(destination).length) {
-        confirmMutation(`Revise recipe '${destination}'?`, opts.yes === true);
-      }
       const agent = prepare(name);
       if (destination && !destination.endsWith('.tar.zst')) {
         if (!syncStateTool(name)) jsonErr(`Could not deploy the current state tool into '${name}'.`);
-        exportOperationalDirectory(agent, destination, false);
+        let staged: StagedRecipe;
+        try { staged = stageOperationalDirectory(agent, name); }
+        catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
+        let failure: unknown;
+        try {
+          printRecipeProposal('Proposed recipe revision', staged!.manifest, destination);
+          const revising = fs.existsSync(destination) && fs.lstatSync(destination).isDirectory() && fs.readdirSync(destination).length > 0;
+          if (revising && !confirmMutation(`Revise recipe '${destination}'?`, opts.yes === true)) return;
+          applyStagedRecipe(staged!, destination, false);
+        } catch (error) {
+          failure = error;
+        } finally {
+          fs.rmSync(staged!.root, { recursive: true, force: true });
+        }
+        if (failure) jsonErr(failure instanceof Error ? failure.message : String(failure));
         info(`Exported operational recipe directory '${destination}'.`);
         return;
       }
-      const status = exportRemote(agent, destination);
+      const status = exportRemote(agent, destination, true);
       if (status !== 0) jsonErr(`Could not export recipe from '${name}'.`);
   });
 
@@ -221,7 +321,8 @@ export function registerRecipeCommand(program: Command): void {
         if (!fs.existsSync(file) || !fs.lstatSync(file).isDirectory()) jsonErr('recipe apply requires a version 2 operational recipe directory');
         manifest = readDirectoryRecipe(file);
       } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
-      confirmMutation(`Apply recipe '${manifest!.name}' to '${name}'?`, opts.yes === true);
+      printRecipeProposal('Proposed recipe application', manifest!);
+      if (!confirmMutation(`Apply recipe '${manifest!.name}' to '${name}'?`, opts.yes === true)) return;
       try {
         installDirectory(file, name, { createIfMissing: false });
       } catch (error) { jsonErr(error instanceof Error ? error.message : String(error)); }
@@ -279,10 +380,10 @@ export function registerRecipeCommand(program: Command): void {
     .description('Compare an operational recipe with an existing instance')
     .option('--legacy', 'Interpret arguments as the old NAME FILE order')
     .action((file: string, name: string, opts: { legacy?: boolean }) => {
-      // The explicit flag is the supported compatibility boundary. For old
-      // callers that cannot add it, a known first agent is unambiguous and is
-      // accepted as the historical order without guessing arbitrary paths.
-      if (opts.legacy || (agentExists(file) && !agentExists(name))) recipeDiff(file, name);
+      // The explicit flag is the supported compatibility boundary. Do not use
+      // filesystem existence or agent names to guess: both arguments can be
+      // valid paths/names in a real workspace.
+      if (opts.legacy) recipeDiff(file, name);
       else recipeDiff(name, file);
     });
 

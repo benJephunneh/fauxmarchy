@@ -166,8 +166,15 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
   // Agents created before the split have no home volume; attaching nothing is
   // correct for them, and their /home stays on the system disk.
   const homeDisk = agent.home_disk && fs.existsSync(agent.home_disk) ? agent.home_disk : undefined;
+  const current = inspectVm({ pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name) });
+  if (current.state === 'unknown') jsonErr(`Cannot load '${name}' safely: ${current.detail}`);
+  if (current.state === 'running' && !agent.graphics) {
+    jsonErr(`The graphics mode for legacy agent '${name}' is not recorded. Unload it, then load with --graphics gl, vnc, or none.`);
+  }
+  if (current.state === 'running' && opts.graphics && agent.graphics !== opts.graphics) {
+    jsonErr('Cannot change the graphics mode of a loaded instance. A change requires unloading and loading the instance again.');
+  }
   const graphics: Graphics = opts.graphics ?? agent.graphics ?? 'gl';
-  if (agent.graphics !== graphics) updateAgentJson(name, { graphics });
 
   if (graphics === 'gl' && !renderNodeAvailable()) {
     jsonErr(
@@ -208,6 +215,10 @@ export function execUpCommand(name: string, opts: { dev?: boolean; graphics?: Gr
     restartServiceInVm(name);
   }
 
+  // Only record a preference after the VM has started successfully. A failed
+  // load must not turn an unverified request into persistent instance state.
+  if (ok && agent.graphics !== graphics) updateAgentJson(name, { graphics });
+
   return ok;
 }
 
@@ -242,10 +253,13 @@ export function registerControlCommands(program: Command): void {
       if (!agentExists(name)) jsonErr(`Agent '${name}' not found.`);
       const agent = readAgentJson(name);
       if (opts.graphics && !['gl', 'vnc', 'none'].includes(opts.graphics)) jsonErr(`Unknown graphics mode '${opts.graphics}'. Choose gl, vnc or none.`);
-      const saved = agent.graphics ?? 'gl';
+      const saved = agent.graphics;
       const status = inspectVm({ pidFile: pidfilePath(name), disk: agent.disk, monitorSock: monitorSockPath(name) });
       if (status.state === 'unknown') jsonErr(`Cannot load '${name}' safely: ${status.detail}`);
       if (status.state === 'running') {
+        if (!saved) {
+          jsonErr(`The graphics mode for legacy agent '${name}' is not recorded. Unload it, then load with --graphics gl, vnc, or none.`);
+        }
         if (opts.graphics && opts.graphics !== saved) {
           jsonErr('Cannot change the graphics mode of a loaded instance. A change requires unloading and loading the instance again.');
         }
@@ -253,8 +267,7 @@ export function registerControlCommands(program: Command): void {
         else info(`'${name}' is already loaded (${saved}); no change made.`);
         return;
       }
-      const graphics = opts.graphics ?? saved;
-      if (agent.graphics !== graphics) updateAgentJson(name, { graphics });
+      const graphics = opts.graphics ?? saved ?? 'gl';
       if (!execUpCommand(name, { dev: opts.dev ?? false, graphics })) jsonErr(`Could not load '${name}'.`);
       if (isJsonMode()) jsonOk({ name, loaded: true, graphics });
       else info(`Loaded '${name}' using ${graphics}.`);
@@ -389,7 +402,7 @@ export function registerControlCommands(program: Command): void {
 
       // Either way the filesystem has to learn the device got bigger.
       if (!running) {
-        if (!execUpCommand(name, { dev: false, graphics: 'gl' })) jsonErr(`Resized the image but could not start '${name}'.`);
+        if (!execUpCommand(name, { dev: false, graphics: agent.graphics })) jsonErr(`Resized the image but could not start '${name}'.`);
       }
       const { ok, output } = sshRun(agent.ssh_port, VM_USER, 'sudo -n resize2fs /dev/disk/by-label/oc-home', { silent: true });
       if (!ok) jsonErr(`resize2fs failed: ${String(output).trim().slice(0, 200)}`);
@@ -414,7 +427,7 @@ export function registerControlCommands(program: Command): void {
       const graphics: Graphics | undefined = opts.graphics;
 
       if (!isJsonMode()) {
-        info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics ?? agent.graphics ?? 'gl'}] ` +
+        info(`=== Starting '${name}' [${opts.dev ? 'dev' : 'prod'}/${graphics ?? agent.graphics ?? 'unspecified'}] ` +
           `(SSH :${agent.ssh_port}, Desktop http://localhost:${agent.app_port}) ===`);
       }
 
@@ -427,7 +440,7 @@ export function registerControlCommands(program: Command): void {
         jsonOk({
           name, ssh_port: agent.ssh_port, app_port: agent.app_port,
           desktop_url: `http://localhost:${agent.app_port}`,
-          dev: opts.dev ?? false, graphics: graphics ?? agent.graphics ?? 'gl',
+          dev: opts.dev ?? false, graphics: graphics ?? agent.graphics ?? null,
           ...(pid !== null ? { pid } : {}),
         });
       } else if (!ok) {
@@ -577,13 +590,13 @@ export function registerControlCommands(program: Command): void {
             lifecycle: status.detail,
             ssh_port: agent.ssh_port, app_port: agent.app_port,
             desktop_url: `http://localhost:${agent.app_port}`,
-            graphics: agent.graphics ?? 'gl',
+            graphics: agent.graphics ?? null,
           });
         } else {
           info(`Agent '${name}' is running (pid ${pid}).`);
           info(`  SSH:      localhost:${agent.ssh_port}`);
           info(`  Desktop:  http://localhost:${agent.app_port}`);
-          info(`  Graphics: ${agent.graphics ?? 'gl'}`);
+          info(`  Graphics: ${agent.graphics ?? 'unspecified (legacy agent)'}`);
         }
       } else if (status.state === 'unknown') {
         if (isJsonMode()) {
@@ -591,7 +604,7 @@ export function registerControlCommands(program: Command): void {
             name, status: 'unknown', lifecycle: status.detail,
             disk_lock: status.diskLock,
             ssh_port: agent.ssh_port, app_port: agent.app_port,
-            graphics: agent.graphics ?? 'gl',
+            graphics: agent.graphics ?? null,
           });
         } else {
           info(`Agent '${name}' state is unresolved: ${status.detail}`);
@@ -600,7 +613,7 @@ export function registerControlCommands(program: Command): void {
         if (status.stalePidfile) fs.rmSync(pf, { force: true });
         removeMonitorSock(monitorSockPath(name));
         if (isJsonMode()) {
-          jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port, graphics: agent.graphics ?? 'gl' });
+          jsonOk({ name, status: 'stopped', ssh_port: agent.ssh_port, app_port: agent.app_port, graphics: agent.graphics ?? null });
         } else {
           info(`Agent '${name}' is stopped.`);
         }
