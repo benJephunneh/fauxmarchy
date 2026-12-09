@@ -12,6 +12,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+AGENTS_DIR="${OPEN_COMPUTER_AGENTS_DIR:-$ROOT/agents}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/fauxmarchy"
 BROWSER="${FAUXMARCHY_BROWSER:-chromium}"
 SIZE="${FAUXMARCHY_SIZE:-1400,900}"
@@ -45,7 +46,7 @@ fi
 
 AGENT="${1:-}"
 if [ -z "$AGENT" ]; then
-  mapfile -t found < <(ls -1 "$ROOT/agents" 2>/dev/null)
+  mapfile -t found < <(ls -1 "$AGENTS_DIR" 2>/dev/null)
   if [ "${#found[@]}" -ne 1 ]; then
     echo "Choose an agent: scripts/window.sh <name>  (found: ${found[*]:-none})" >&2
     exit 1
@@ -53,7 +54,7 @@ if [ -z "$AGENT" ]; then
   AGENT="${found[0]}"
 fi
 
-STATE="$ROOT/agents/$AGENT/agent.json"
+STATE="$AGENTS_DIR/$AGENT/agent.json"
 if [ ! -f "$STATE" ]; then
   echo "No agent named $AGENT ($STATE missing)." >&2
   exit 1
@@ -80,9 +81,60 @@ CLASS="chrome-localhost__-Default"
 
 # A separate profile per agent: two windows, two agents, no shared cookies, and
 # no interference with the browser you use for everything else.
+PROFILE="$DATA_DIR/window-$AGENT"
+
+# Chromium app mode normally routes a second invocation to its existing profile,
+# but that behavior is browser-version dependent and can still leave a second
+# window. Identify the already-running app first. If Hyprland is available,
+# focus its client; otherwise reuse the process and report that focusing is not
+# established rather than creating a duplicate.
+existing_pid="$(python3 - "$URL" "$PROFILE" <<'PY'
+import os
+import sys
+
+url, profile = sys.argv[1:]
+for entry in os.listdir('/proc'):
+    if not entry.isdigit():
+        continue
+    try:
+        command_line = open(f'/proc/{entry}/cmdline', 'rb').read().decode('utf-8', 'replace')
+    except (FileNotFoundError, PermissionError):
+        continue
+    if f'--app={url}' in command_line and f'--user-data-dir={profile}' in command_line:
+        print(entry)
+        break
+PY
+)"
+if [ -n "$existing_pid" ]; then
+  address=""
+  if command -v hyprctl >/dev/null 2>&1; then
+    address="$(hyprctl clients -j 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    clients = json.load(sys.stdin)
+    pid = int(sys.argv[1])
+    for client in clients:
+        if client.get('pid') == pid:
+            print(client.get('address', ''))
+            break
+except (ValueError, TypeError, json.JSONDecodeError):
+    pass
+ ' "$existing_pid"
+)"
+  fi
+  if [ -n "$address" ] && hyprctl dispatch focuswindow "address:$address" >/dev/null 2>&1; then
+    echo "Focused existing $AGENT app window ($URL)"
+  else
+    echo "Reusing existing $AGENT app window ($URL); window focus is unavailable on this host." >&2
+  fi
+  exit 0
+fi
+
 setsid "$BROWSER" \
   --app="$URL" \
-  --user-data-dir="$DATA_DIR/window-$AGENT" \
+  --user-data-dir="$PROFILE" \
   --window-size="$SIZE" \
   --no-first-run \
   --no-default-browser-check \

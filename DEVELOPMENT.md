@@ -26,7 +26,8 @@ scans out pure black — see "Troubleshooting".
 git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
 bash scripts/bootstrap.sh           # host checks, CLI dependencies, build the CLI
 ./open-computer build               # fetches the pinned Omarchy image, then bakes
-./open-computer create myagent      # overlay, key, boot, wait for SSH
+./open-computer create myagent      # create overlay, key and home volume (unloaded)
+./open-computer load myagent        # boot it using its saved graphics mode
 open http://localhost:9800          # the agent's desktop, streamed
 ```
 
@@ -135,7 +136,7 @@ theme, remove the `<link>` in `index.html`.
 ```bash
 ./open-computer ssh myagent 'sudo -n id -un'
 ./open-computer status myagent
-./open-computer down myagent       # ~50s: Omarchy's own shutdown is not fast
+./open-computer unload myagent     # graceful shutdown; unresolved state is not force-killed
 ```
 
 ## Reaching a service inside the guest
@@ -146,7 +147,7 @@ the same way, without an SSH tunnel, by listing host:guest pairs before the VM
 starts:
 
 ```bash
-OPEN_COMPUTER_FORWARDS="38890:38886" ./open-computer up myagent
+OPEN_COMPUTER_FORWARDS="38890:38886" ./open-computer load myagent
 # anything listening on the guest's 127.0.0.1:38886 is now on localhost:38890
 ```
 
@@ -409,7 +410,7 @@ with one. Codex does not: `codex login` binds it to a ChatGPT subscription, so
 per-token billing never enters the picture. The guest is set up for it.
 
 ```bash
-./open-computer harness myagent codex     # or create with --harness codex
+./open-computer harness myagent native    # or create with --harness native
 ```
 
 Then, in the guest's own terminal (the desktop you see in the viewer):
@@ -773,7 +774,7 @@ network, so it belongs in a session where the desktop is up.
 ### How this repo wires it
 
 ```
-./open-computer create <name> --harness pi|hermes|omarchy
+./open-computer create <name> --harness native|pi|hermes|codex
 ./open-computer harness <name>            # show the current harness
 ./open-computer harness <name> hermes --restart
 ```

@@ -90,6 +90,56 @@ final confirmation. Requested exports are verified before interruption and a
 requested home copy is checked with SHA-256 and qemu-img before removal.
 Failures retain the original instance. Legacy destroy remains available for
 explicit compatibility.`,
+  list: `List instances without starting them.
+
+Usage: fauxmarchy list [--usage] [--json]
+
+The registry is authoritative for names and ports; lifecycle state is verified
+against the QEMU identity. A legacy instance without a saved graphics mode is
+reported as unspecified, not assumed to be live in gl.`,
+  status: `Inspect one instance.
+
+Usage: fauxmarchy status <name> [--json]
+
+Reports running, stopped or unresolved state. An unresolved PID or disk owner
+is never treated as safe to unload, delete or compact.`,
+  harness: `Inspect or select an instance harness.
+
+Usage: fauxmarchy harness <name> [native|pi|hermes|codex] [--restart]
+
+native is the public name for the Omarchy-native harness; omarchy remains a
+compatibility value in existing records and guest configuration. A running
+instance needs --restart before the guest service uses a changed harness.`,
+  usage: `Inspect home volume usage.
+
+Usage: fauxmarchy usage <name>
+
+The guest must be reachable for used-space information. Capacity can still be
+reported from the host image when the guest is unloaded.`,
+  resize: `Grow an instance home volume.
+
+Usage: fauxmarchy resize <name> <+GiB|GiB>
+
+Growth may load a stopped instance using its saved graphics mode. Shrinking is
+not supported.`,
+  ssh: `Run a command in an instance.
+
+Usage: fauxmarchy ssh <name> [command...]
+
+With --json, command output is returned in the single JSON result. Without a
+command, an interactive SSH session is opened.`,
+  service: `Manage the interface service inside a loaded instance.
+
+Usage: fauxmarchy service restart <name>
+
+This restarts the guest service, not QEMU and not the host. It may interrupt an
+active session.`,
+  image: `Manage the shared Omarchy image.
+
+Usage: fauxmarchy image <fetch|status|load|unload|build|provision|compact|kill>
+
+Image maintenance is separate from instance lifecycle and may require all
+dependent instances to be unloaded. Do not use it to create a new agent.`,
   recipe: `Export and apply shareable capabilities.
 
   export INSTANCE PATH [-y, --yes]
@@ -115,15 +165,17 @@ v1 archive compatibility.`,
 Usage: fauxmarchy recipe export <instance> <path> [-y, --yes]
 
 New destinations are written without a prompt. Revising an existing recipe
-shows a confirmation first; -y bypasses only that prompt. Stable identity and
-selected capabilities are preserved, and unrelated destinations are refused.`,
+prints the selected dependencies, files and checks before confirmation; -y
+bypasses only that prompt. Stable identity and selected capabilities are
+preserved, and unrelated destinations are refused.`,
   'recipe apply': `Apply a reviewed recipe to an existing owned instance.
 
 Usage: fauxmarchy recipe apply <path> <instance> [-y, --yes]
 
 The target must already exist and belong to the recipe. The command never
-creates an instance or implicitly adopts an unrelated one. It asks before
-changing existing work, while validation and functional checks remain active.`,
+creates an instance or implicitly adopts an unrelated one. It prints the
+manifest's proposed changes before asking, while validation and functional
+checks remain active.`,
   'recipe check': `Check a recipe without creating or changing an instance.
 
 Usage: fauxmarchy recipe check <path> [instance]
@@ -131,6 +183,11 @@ Usage: fauxmarchy recipe check <path> [instance]
 Without an instance this checks structure, hashes and credential boundaries.
 With an instance it also checks installed files, resolved dependencies and
 declared functional verification.`,
+  'recipe diff': `Compare an operational recipe with an existing instance.
+
+Usage: fauxmarchy recipe diff <path> <instance>
+Legacy order is available only as: fauxmarchy recipe diff --legacy <instance> <path>.
+The command never guesses argument order from filesystem state.`,
 };
 
 export function detailedHelp(topics: string[]): string {

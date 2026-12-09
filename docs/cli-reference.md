@@ -156,8 +156,10 @@ fauxmarchy -o <name>
 ```
 
 Open an existing instance's interface, loading it if necessary using its
-saved graphics mode. A headless instance does not thereby gain a desktop;
-report what is available. Never restart it or change graphics mode implicitly.
+saved graphics mode. With `--graphics none`, QEMU has no physical display;
+the forwarded HTTP interface can still be shown in the host viewer, but that
+does not establish a guest monitor or VNC surface. Report what is available.
+Never restart it or change graphics mode implicitly.
 Opening an already open Fauxmarchy window should focus it rather than create
 another. Browser-tab focus depends on the browser's capabilities.
 `--browser` uses the default browser. An unknown name is an error.
@@ -538,8 +540,9 @@ It is not an alias for unload.
 
 ## Output and automation
 
-Use human-readable messages by default. Where `--json` is supported,
-preserve existing machine-readable consumers and distinguish successful,
+Use human-readable messages by default. Where `--json` is supported, return
+one machine-readable result without progress text, preserve existing consumers
+and distinguish successful,
 declined, unchanged, failed and unresolved results. Do not print prompts
 into JSON or binary streams. A mutating command that requires a confirmation
 must not infer consent when input is absent; use `--yes` where applicable.

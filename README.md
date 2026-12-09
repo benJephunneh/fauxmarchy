@@ -118,7 +118,8 @@ and presents its desktop. If you want both operations at once, use
 opening a window. Existing names are not overwritten.
 
 Codex is the current default for newly created instances. Choose another
-with `--harness`, and authenticate inside the instance when necessary.
+with `--harness native|pi|hermes|codex`, and authenticate inside the instance
+when necessary. `native` is stored as the compatible guest value `omarchy`.
 
 ```bash
 fauxmarchy list
@@ -131,7 +132,9 @@ Closing the desktop window does not unload the instance. Unloading it
 preserves its files, software, configuration and recorded state. Graphics
 mode is a persistent instance preference: choose `-g gl`, `-g vnc` or
 `-g none` on creation or loading. A loaded instance cannot change mode.
-Opening uses the saved mode and never restarts the instance. `fauxmarchy --help` is the command
+Opening uses the saved mode and never restarts the instance. `none` disables
+QEMU's physical display; the forwarded HTTP interface can still be opened, but
+it is not evidence of a physical guest desktop. `fauxmarchy --help` is the command
 overview; `fauxmarchy help create` explains creation in detail. In the
 revised interface, [the CLI reference](docs/cli-reference.md) supplies
 that detailed help.

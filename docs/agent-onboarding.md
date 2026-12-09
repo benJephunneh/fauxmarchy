@@ -37,14 +37,21 @@ Use the registry output to identify the intended guest, its harness, SSH port, a
 | `fauxmarchy harness NAME` | Inspect the configured harness. |
 | `fauxmarchy usage NAME` | Inspect home volume capacity and used space. |
 | `fauxmarchy ssh NAME 'command'` | Run a bounded command as the guest user with its per-agent SSH key. |
-| `fauxmarchy open NAME` | Open the host viewer; may start a guest judged stopped. |
-| `fauxmarchy start NAME --no-window` | Create if absent and start a guest; default new harness is Codex. |
-| `fauxmarchy up NAME` | Start an existing guest. |
-| `fauxmarchy down NAME` | Attempt guest shutdown; may escalate to force-kill. |
+| `fauxmarchy open NAME` | Open the native host viewer; may load a guest judged stopped. Repeated opens reuse its app window. |
+| `fauxmarchy create NAME --load --harness native` | Create an unloaded guest by default; `--load` starts it. `native` is the public name for the Omarchy-native harness. |
+| `fauxmarchy load NAME` | Load an existing guest with its saved graphics mode. Use `--graphics` only while it is unloaded. |
+| `fauxmarchy unload NAME` | Attempt graceful guest shutdown; unresolved shutdown retains tracking metadata and does not force-kill. |
+| `fauxmarchy kill NAME` | Explicitly force-stop a guest when graceful unload cannot be used. |
 | `fauxmarchy restart NAME` | Restart the interface service, not the VM. |
 | `fauxmarchy resize NAME +1G` | Grow home storage; may start a stopped guest. No shrink support. |
 
 The installed CLI's help and [command implementations](../cli/src/commands/) govern exact flags and outputs. JSON mode does not guarantee that every command reports every underlying failure; in particular, inspect SSH command results rather than treating the JSON envelope as proof of success.
+
+Graphics is persistent instance state. A legacy record without a saved mode is
+reported as unspecified rather than assumed to be live in `gl`; unload it and
+choose `gl`, `vnc` or `none` on the next load. `none` disables QEMU's physical
+display, but the forwarded Fauxmarchy HTTP interface can still be opened. The
+native viewer is a host Chromium app window; closing it leaves the guest loaded.
 
 Lifecycle identity is corroborated by the exact QEMU command line, the recorded PID, the guest disk and the disk lock. If a PID file is missing, the CLI can recover a matching QEMU process; if a disk is locked without a matching command line, it reports `unknown` and refuses lifecycle actions that could destroy data. Termination removes tracking metadata only after exit is verified. A PID file alone is not proof that a guest is running or stopped.
 

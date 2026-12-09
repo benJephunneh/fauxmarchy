@@ -3,8 +3,8 @@
 This branch implements the lifecycle and recipe vocabulary described by the
 [CLI reference](cli-reference.md) and [Using Fauxmarchy](using-fauxmarchy.md).
 The table below records compatibility behavior and capabilities that remain
-deliberately deferred. The implementation foundation is main at
-`9bbcc5a54f00e55b731515b6028e3c048d373796`.
+deliberately deferred. The implementation foundation is the `main` branch;
+this development branch adds corrective behavior before integration.
 
 ## Existing commands
 
@@ -81,10 +81,11 @@ There are two compatibility boundaries. Old bare `create NAME` loaded by
 default; new bare `create NAME` does not. The old and new `recipe diff`
 argument orders are reversed, and old `recipe update NAME FILE` applies a
 recipe rather than discovering newer dependencies. The revised CLI keeps the
-legacy create spelling and hidden archive commands, accepts the old diff order
-when the first argument is a known agent or `--legacy` is supplied, and keeps
-the two-argument update form. It never guesses from an arbitrary argument's
-path-like appearance.
+legacy create spelling and hidden archive commands. The old diff order is
+accepted only with the explicit `--legacy` flag, because filesystem paths and
+agent names can otherwise be ambiguous. The two-argument update form remains
+available for v1 archive compatibility. It never guesses from an arbitrary
+argument's path-like appearance.
 Keep machine-readable fields and status values compatible with their
 consumers, or provide a documented coordinated migration.
 
@@ -106,17 +107,17 @@ specific acceptance questions that the implementation must answer.
 
 | Boundary | Required outcome / unresolved detail |
 | --- | --- |
-| Window focus | Repeated open reuses the instance-specific window script; browser-tab focus remains browser-dependent. The CLI checks the instance name and registry paths before launching. |
+| Window focus | Repeated open reuses the instance-specific native Chromium app and asks Hyprland to focus its client when available; browser-tab focus remains browser-dependent. The CLI checks the configured registry path before launching. |
 | Loading for recipe work | Export and diff require a reachable running instance. Create-from-recipe temporarily loads a fresh target and unloads it unless requested otherwise. Apply/check require an existing target; check may load it for functional verification but never creates one. |
 | Functional checks | Checks can execute arbitrary declared commands. Conformity inspection does not apply a recipe, but functional execution is not a sandbox for arbitrary commands. Preserve standalone checks and their timeouts; distinguish integrity from actual functionality. |
 | Fresh creation and attached home | The no-confirmation rule is for fresh instances, not changes to an attached existing home. Resolve or reject unsupported combinations of -r and --home/--home-ref rather than mutating existing private state silently. |
 | Applying to existing instances | Current v2 implementation checks recipe identity; unrelated or unowned instances are rejected. Safe adoption of an already-created baseline-only instance, if desired, needs its own demonstrated policy. |
 | Deletion | Implemented: choices and destinations are resolved before the final confirmation; requested recipe/home preservation is verified; unknown state or verification failure retains the original; external homes are left in place; legacy destroy is retained. |
-| Graphics | Implemented: the selected mode is persisted; create/load accept `-g`; repeated same-mode load is a no-op; a different mode on a loaded instance fails without restart or saved-setting mutation; open honors the saved mode. `none` and `vnc` still depend on their normal viewer/browser presentation. |
+| Graphics | Implemented: the selected mode is persisted; create/load accept `-g`; repeated same-mode load is a no-op; a different mode on a loaded instance fails without restart or saved-setting mutation; open, resize and install honor the saved mode. A legacy instance with no recorded mode must be unloaded and loaded with an explicit mode. `none` suppresses QEMU's physical display but the host HTTP viewer can still be opened; `vnc` exposes the VNC endpoint. |
 | Shared image | Support multiple prepared Omarchy versions concurrently, each overlay bound to its exact immutable prepared image. Record recipe developed-on version; permit user-directed alternative versions, use native resolution and actual checks, no compatibility matrix. Version selector, image identity layout and migration remain to establish. Preserve existing guard until replaced by the new invariant. |
 | Home and state | Archive a standalone home.qcow2 with SHA256SUMS; verify stable source and copy and image integrity. Preserve the home-local journal, keep legacy state archive access, and establish recorded system reconstruction without a third user artifact. Host registry preferences and older unsplit homes require deliberate restoration treatment. |
 | Secrets | Preserve existing exclusions during interface migration. Familiar secret warnings and explicit human overrides are a proposal; no blanket override, new credential platform or claim that a checksum provides confidentiality. |
-| Plugin support | Discover the actual Omarchy plugin installation/registry and update mechanisms. Record selected plugin identity, source, revision, enabled state and shareable settings; reconstruct in another instance and prove behavior. Exclude private settings and credentials. |
+| Plugin support | The companion `fauxmarchy-plugin` is compatible through `list --json`, `open`, `up`/`down`, `start` and `destroy`; those aliases remain covered. Expanded plugin portability and recipe reconstruction of plugin settings remain deferred. |
 | Updates | Source-aware discovery, package/commit version resolution, dependency-consistent plans, and safe recipe rewrites are new capabilities. Use native resolver mechanisms where available; do not invent missing metadata or permit unsupported partial Arch upgrades. Decide exact supported source coverage and targeted-selection syntax based on evidence. |
 | Update results | Dry run makes no recipe/instance changes; -a accepts whole dependency groups individually; -A accepts the entire compatible plan. No redundant -y or second prompt. All declined, nothing available, partial acceptance, conflicts and errors have distinct truthful outcomes. |
 | Project integration | Document reviewed recipe directories and private storage exclusions. Current defaults are checkout-relative and environment-overridable. Moving storage or creating project-specific runtime directories is a separate architectural change; no automatic edits to a consuming repo's .gitignore. |
