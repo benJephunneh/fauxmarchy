@@ -114,19 +114,19 @@ startIdleDetector();
 // ─── Start ─────────────────────────────────────────────────────────────────
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[open-computer] Listening on :${PORT}`);
-  console.log(`[open-computer] Agent: ${settings.OPENAI_MODEL ? `${process.env.AGENT_NAME || "agent"} (model: ${settings.OPENAI_MODEL})` : process.env.AGENT_NAME || "agent"}`);
-  console.log(`[open-computer] noVNC proxy: /desktop → localhost:6080`);
-  console.log(`[open-computer] Extensions: ${path.join(SERVICE_ROOT, "extensions")}`);
+  console.log(`[fauxmarchy] Listening on :${PORT}`);
+  console.log(`[fauxmarchy] Agent: ${settings.OPENAI_MODEL ? `${process.env.AGENT_NAME || "agent"} (model: ${settings.OPENAI_MODEL})` : process.env.AGENT_NAME || "agent"}`);
+  console.log(`[fauxmarchy] noVNC proxy: /desktop → localhost:6080`);
+  console.log(`[fauxmarchy] Extensions: ${path.join(SERVICE_ROOT, "extensions")}`);
 
   // The baseline is what makes drift mean "changed since this machine was born"
   // instead of "everything the image ships". Taken once, and retaken only when
   // the system image underneath has changed.
   try {
     const { captured, stale } = ensureBaseline(false);
-    if (captured) console.log(`[open-computer] state baseline captured${stale ? " (image changed)" : ""}`);
+    if (captured) console.log(`[fauxmarchy] state baseline captured${stale ? " (image changed)" : ""}`);
   } catch (err) {
-    console.error(`[open-computer] could not capture the state baseline: ${err.message}`);
+    console.error(`[fauxmarchy] could not capture the state baseline: ${err.message}`);
   }
 
   // Only warn when the harness actually needs a key. A Codex agent authenticates
@@ -135,13 +135,13 @@ server.listen(PORT, "0.0.0.0", () => {
   const bootHarness = harnesses.get(harnesses.selected());
   if (!settings.OPENAI_API_KEY && !settings.OPENAI_BASE_URL && bootHarness && bootHarness.requiresApiKey !== false) {
     console.warn(
-      `[open-computer] WARNING: OPENAI_API_KEY not set — prompts will fail ` +
+      `[fauxmarchy] WARNING: OPENAI_API_KEY not set — prompts will fail ` +
       `(or set OPENAI_BASE_URL for local providers)`,
     );
   }
   if (settings.OPENAI_BASE_URL) {
     console.log(
-      `[open-computer] Base URL: ${settings.OPENAI_BASE_URL} ` +
+      `[fauxmarchy] Base URL: ${settings.OPENAI_BASE_URL} ` +
       `(guest: ${resolveBaseUrlForGuest(settings.OPENAI_BASE_URL)})`,
     );
   }
@@ -159,7 +159,7 @@ server.listen(PORT, "0.0.0.0", () => {
 // always has a proper ended_at and is never left as an orphan.
 
 function shutdown(signal) {
-  console.log(`[open-computer] ${signal} received — shutting down`);
+  console.log(`[fauxmarchy] ${signal} received — shutting down`);
   endSession();
   if (workspace.piProcess) {
     try { workspace.piProcess.kill("SIGTERM"); } catch {}

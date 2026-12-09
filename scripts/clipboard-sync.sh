@@ -14,9 +14,10 @@
 set -eu
 
 AGENT=${1:?usage: clipboard-sync.sh <agent>}
-REPO=${FAUXMARCHY_REPO:-$HOME/Work/open-computer}
-KEY="$REPO/agents/$AGENT/id_ed25519"
-META="$REPO/agents/$AGENT/agent.json"
+REPO=${FAUXMARCHY_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
+AGENTS_DIR=${FAUXMARCHY_AGENTS_DIR-${OPEN_COMPUTER_AGENTS_DIR-$REPO/agents}}
+KEY="$AGENTS_DIR/$AGENT/id_ed25519"
+META="$AGENTS_DIR/$AGENT/agent.json"
 [ -f "$KEY" ] || { echo "no ssh key for agent '$AGENT' at $KEY" >&2; exit 1; }
 [ -f "$META" ] || { echo "no agent record for '$AGENT' at $META" >&2; exit 1; }
 PORT=$(sed -n 's/.*"ssh_port": *\([0-9]*\).*/\1/p' "$META" | head -1)

@@ -266,7 +266,7 @@ EOF
 
 cat > /etc/systemd/system/open-computer.service <<EOF
 [Unit]
-Description=open-computer interface service
+Description=Fauxmarchy interface service
 After=network.target wayvnc.service
 
 [Service]
@@ -288,7 +288,7 @@ EOF
 
 cat > /etc/systemd/system/memory-manager.service <<EOF
 [Unit]
-Description=open-computer memory manager UI
+Description=Fauxmarchy memory manager UI
 After=network.target
 
 [Service]
@@ -307,7 +307,7 @@ EOF
 
 cat > /etc/systemd/system/open-computer-health.service <<EOF
 [Unit]
-Description=open-computer boot health check
+Description=Fauxmarchy boot health check
 After=graphical-session.target wayvnc.service
 Wants=wayvnc.service
 

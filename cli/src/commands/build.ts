@@ -233,8 +233,8 @@ export function registerBuildCommand(program: Command, parent: Command = program
       );
 
       info('  Updating systemd units...');
-      const openComputerUnit = `[Unit]
-Description=open-computer orchestration service
+      const fauxmarchyUnit = `[Unit]
+Description=Fauxmarchy orchestration service
 After=graphical-session.target wayvnc.service
 Wants=wayvnc.service
 
@@ -278,7 +278,7 @@ WantedBy=multi-user.target`;
         sshRun(BASE_SSH_PORT, VM_USER, `echo '${escaped}' | sudo tee ${dest} > /dev/null`);
       };
 
-      writeUnit(openComputerUnit, '/etc/systemd/system/open-computer.service');
+      writeUnit(fauxmarchyUnit, '/etc/systemd/system/open-computer.service');
       writeUnit(mmUnit, '/etc/systemd/system/memory-manager.service');
 
       sshRun(BASE_SSH_PORT, VM_USER,

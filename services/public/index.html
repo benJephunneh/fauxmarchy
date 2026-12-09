@@ -750,7 +750,8 @@
     let statusName = 'agent';
 
     function getAgentUrl() {
-      return window._openComputerAgentUrl
+      return window._fauxmarchyAgentUrl
+        || window._openComputerAgentUrl
         || new URLSearchParams(window.location.search).get('agent')
         || window.location.origin;
     }
@@ -2395,7 +2396,7 @@
       const n = new Notification(title, {
         body: body.slice(0, 200),
         icon: '/desktop/app/images/icons/novnc-64x64.png',
-        tag: 'open-computer-ask',
+        tag: 'fauxmarchy-ask',
       });
       n.onclick = () => { window.focus(); n.close(); };
     }
@@ -2498,7 +2499,8 @@
     // The desktop frame reports its first click; typing is about to begin, and
     // a browser extension can silently eat those keys. Say so once.
     window.addEventListener('message', (e) => {
-      if (e.data?.type !== 'open-computer:desktop-focus') return;
+      // Accept messages from the previous viewer as well as the current one.
+      if (!['fauxmarchy:desktop-focus', 'open-computer:desktop-focus'].includes(e.data?.type)) return;
       if (localStorage.getItem('oc-kbd-hint') === 'dismissed') return;
       const hint = document.getElementById('kbd-hint');
       if (!hint) return;
