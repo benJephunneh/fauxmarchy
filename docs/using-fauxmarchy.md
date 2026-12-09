@@ -73,8 +73,9 @@ comparisons but is not equivalent to two pristine stock Omarchy installs.
 Use a stock installation or physical test machine for behavior that depends
 on stock desktop configuration, particular GPUs, suspend/resume, firmware,
 bootloaders or installation media. To test a different Omarchy base release,
-follow the image-version procedure in [DEVELOPMENT.md](../DEVELOPMENT.md);
-changing the shared base is not a per-instance switch.
+the planned multi-version interface will let you select a different prepared
+image for a new instance. The current single-image implementation cannot do
+this concurrently; see [CLI transition](cli-transition.md).
 
 ## 2. Reproduce an issue rather than describing it
 
@@ -118,8 +119,9 @@ fauxmarchy unload shell-reviewer
 fauxmarchy load shell-reviewer
 ```
 
-The instance's persistent home volume keeps the working files, configuration
-and authentication state. A new conversation does not require a new machine;
+The instance retains its system disk and home volume automatically. The home
+volume keeps working files, configuration, authentication and the private
+state journal. A new conversation does not require a new machine;
 choose a new instance when you need independent machine state.
 
 You might maintain a similar workstation for browser-based application
@@ -249,18 +251,27 @@ established capabilities. See the [CLI reference](cli-reference.md#recipe-update
 
 ## 6. What to preserve, and what not to share
 
-There are three distinct things worth preserving:
+Keep project source and history in the project's Git repository. Fauxmarchy
+has two ordinary preservation artifacts:
 
 | What you want | Mechanism |
 | --- | --- |
-| Project history and source changes | The project's Git repository |
-| A reusable agent environment | Selected Fauxmarchy recipe and verification |
-| Private state records and referenced blobs | Private Fauxmarchy state archive |
+| A reusable agent environment | Selected recipe and verification |
+| Private files, settings and recorded state | Home archive |
 
-The private state archive is not a complete home-volume backup. It can
-contain sensitive operational data and should remain private. Back up personal
-files and other irreplaceable data separately using an appropriate backup
-mechanism.
+`fauxmarchy delete dev` will offer to preserve either or both before
+confirming deletion. Requested exports must be verified before the original
+is removed. The planned home archive is a directory with `home.qcow2` and
+`SHA256SUMS`. From that directory, `sha256sum -c SHA256SUMS` checks image
+integrity independently of Fauxmarchy. Copy the image when restoring rather
+than modifying the archival original.
+
+The home already contains `~/.fauxmarchy/`, including its journal and blobs.
+No separate state archive is required. The home does not contain all changes
+to the system disk, such as packages installed under `/usr` or changes to
+`/etc`. Reconstruction of recorded system changes on a fresh base is planned;
+report unrecorded and unsupported changes rather than promise identical
+restoration. Keep private archives out of Git. Checksums do not encrypt them.
 
 If a project uses Fauxmarchy in its development process, keep its reviewed
 recipes in a tracked directory such as `fauxmarchy/`. Keep the actual image,
@@ -271,11 +282,15 @@ This is a convention, not an automatic Fauxmarchy project initializer. Git
 ignore rules do not remove already tracked files or protect secrets by
 themselves. Do not ignore the shareable recipes.
 
-Authentication is not a portable capability. Recipients should authenticate
-with their own accounts or specifically authorized access. Never include
-tokens, session data, private keys, personal records or credential-bearing
-configuration in a recipe. Path and content checks are useful defenses,
-not proof that arbitrary selected files are safe.
+Recipients should authenticate with their own accounts or specifically
+authorized access. Select ordinary configuration for sharing; keep private
+state in the home. Existing recipe validation excludes credential-shaped
+material. A familiar secret-warning and explicit owner-override workflow is
+under consideration, not yet supported. Do not expose credentials to a model,
+logs, Git or unauthorized recipients. Home archives can contain tokens, session
+data and private keys; keep them private and use appropriate encryption for
+sensitive transfer. Path and content checks are useful defenses, not proof
+that arbitrary selected files are safe.
 
 Recipes execute verification commands and can install software. Read a recipe
 from someone else as you would a setup script before running it. Keep work

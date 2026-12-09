@@ -64,7 +64,7 @@ including a worked Omarchy development example and the recipe lifecycle.
 
 ## How it works
 
-QEMU/KVM instances share a pinned, provisioned Omarchy base image. Each has
+QEMU/KVM instances share a provisioned Omarchy base image. Each has
 its own writable system overlay, home volume, SSH key and agent state.
 Hyprland and Wayland provide the desktop; wayvnc and noVNC let you view and
 operate it through a browser. The normal graphical path requires virgl.
@@ -105,9 +105,10 @@ fauxmarchy image build
 
 This fetches and verifies the image pinned in
 [`master/image.json`](master/image.json) if needed and provisions it.
-Replacing the shared image requires every instance to be unloaded and can
-invalidate existing system overlays. You do not rebuild it each time you
-create an instance.
+You do not rebuild the image for each instance. Support for multiple Omarchy
+versions is planned: existing instances retain their exact provisioned base
+image, and a new instance can use another version without replacing it. The
+current single-image implementation is described in the transition guide.
 
 ```bash
 fauxmarchy create dev
@@ -130,7 +131,10 @@ fauxmarchy load dev
 ```
 
 Closing the desktop window does not unload the instance. Unloading it
-preserves its files and configuration. `fauxmarchy --help` is the command
+preserves its files, software, configuration and recorded state. Graphics
+mode is a persistent instance preference: choose `-g gl`, `-g vnc` or
+`-g none` on creation or loading. A loaded instance cannot change mode.
+Opening uses the saved mode and never restarts the instance. `fauxmarchy --help` is the command
 overview; `fauxmarchy help create` explains creation in detail. In the
 revised interface, [the CLI reference](docs/cli-reference.md) supplies
 that detailed help.
@@ -162,10 +166,26 @@ with `fauxmarchy recipe apply ./recipes/developer reviewer`. It asks for
 confirmation before changing existing work. Independently developed personal
 state stays separate.
 
+A recipe records the Omarchy version on which it was developed. When
+multi-version image support is implemented, users may deliberately select
+another version and test the result; Fauxmarchy does not maintain a
+compatibility matrix.
+
 A recipe is not a universal machine backup. Unsupported selected capabilities
 are reported, package versions must be obtainable, and a passing verification
 proves only what the checks cover. Review selected file contents before
 sharing; do not rely on credential detection alone.
+
+## Preserve an instance
+
+An instance saves its work automatically. To retire one, `fauxmarchy delete dev`
+will offer to export a recipe and preserve the home volume before asking for
+confirmation. The intended preservation workflow verifies requested exports
+before deletion. A preserved home directory contains `home.qcow2` and
+`SHA256SUMS`; the image includes the private state journal. No separate state
+archive is necessary. Home archives can contain credentials and must be kept
+private. Reconstructing recorded system changes on a fresh image requires
+additional implementation; a home archive is not a full system-disk backup.
 
 ## Documentation
 

@@ -3,8 +3,9 @@
 > **Interface specification, not a release notice.** This is the help and
 > manual text for the intended CLI. The current CLI has not been converted.
 > See [CLI transition](cli-transition.md) for the existing commands, remaining
-> decisions and implementation boundary. Source-aware dependency updates and
-> plugin recipes require new functionality.
+> decisions and implementation boundary. Verified preservation, multi-version
+> images, source-aware dependency updates and plugin recipes require new
+> functionality.
 
 Fauxmarchy gives an agent its own computer. The commands below operate on
 those computers and the capabilities you choose to share.
@@ -30,7 +31,6 @@ Inspect and manage instances
 
 Develop and share capabilities
    recipe        Export, apply, check, compare and update recipes
-   state         Manage private instance state
 
 Configure and maintain instances
    harness       Inspect or select an agent harness
@@ -92,7 +92,7 @@ Options:
    -o, --open          Load and open after creation
    -r, --recipe PATH   Create from a recipe
    --harness NAME      Select the agent harness
-   --graphics MODE     gl, vnc or none
+   -g, --graphics MODE gl, vnc or none
    --dev               Mount development services
    --home PATH         Copy an existing home volume
    --home-ref PATH     Attach an existing home volume
@@ -118,7 +118,11 @@ A recipe does not supply another person's login.
 
 Codex is the current default harness; see [harness](#harness). The normal
 desktop uses `gl` and requires a suitable render node; `vnc` and `none`
-are alternatives for work that does not depend on that desktop path.
+are alternatives for work that does not depend on that desktop path. The
+chosen graphics mode persists with the instance. A recipe records its source
+Omarchy version; a user may deliberately choose another prepared version
+when multi-version support is available. Version-selection syntax is not
+settled; see the transition guide.
 `--dev` is for Fauxmarchy development, not a requirement for developing
 other software. `--home` copies a home volume; `--home-ref` attaches one
 in place. An attached volume is not a fresh private environment. Combining
@@ -128,13 +132,23 @@ before it can be supported; see the transition guide.
 ## load
 
 ```text
-fauxmarchy load <name> [--graphics MODE] [--dev]
+fauxmarchy load <name> [-g, --graphics MODE] [--dev]
 fauxmarchy -l <name>
 ```
 
-Load an existing instance without opening its desktop. Loading a running
-instance is a no-op. An unknown name is an error. Do not imply an agent has
-completed work merely because its computer is running.
+Load an existing instance without opening its desktop. Without `-g`, use its
+saved graphics mode. With `-g`, select and retain the requested mode when
+loading an unloaded instance. Loading a running instance in the same mode
+is a no-op. A different requested mode for a loaded instance fails without
+changing its active or saved mode:
+
+```text
+Cannot change the graphics mode of a loaded instance.
+A change requires unloading and loading the instance again.
+```
+
+An unknown name is an error. Do not imply an agent has completed work merely
+because its computer is running.
 
 ## open
 
@@ -143,8 +157,10 @@ fauxmarchy open <name> [--browser]
 fauxmarchy -o <name>
 ```
 
-Present an existing instance's desktop, loading it if necessary. Opening
-an already open Fauxmarchy window should focus it rather than create
+Open an existing instance's interface, loading it if necessary using its
+saved graphics mode. A headless instance does not thereby gain a desktop;
+report what is available. Never restart it or change graphics mode implicitly.
+Opening an already open Fauxmarchy window should focus it rather than create
 another. Browser-tab focus depends on the browser's capabilities.
 `--browser` uses the default browser. An unknown name is an error.
 Closing the viewer leaves the instance running.
@@ -187,16 +203,42 @@ Do not rename a running instance or one whose state is unresolved.
 ## delete
 
 ```text
-fauxmarchy delete <name> [--keep-home PATH | --force]
+fauxmarchy delete <name> [--export-recipe PATH] [--keep-home PATH]
 ```
 
-Delete the instance. When it owns a home volume, explicitly choose whether
-to retain it at a specified unused path or delete it with `--force`.
-The home contains personal files, logins and plugin state. A separately
-attached home volume must remain in place. Never overwrite another volume
-or terminate a running instance merely to discover that the required
-storage choice was absent. Unload first if the computer is in use.
-`--force` is not a waiver of disk-identity or safety checks.
+Delete an instance only after asking which artifacts to preserve and obtaining
+final confirmation. The two proposed switches answer the corresponding
+preservation questions in advance; the final confirmation remains required.
+For example:
+
+```text
+$ fauxmarchy delete dev
+
+Export recipe? [y/N] y
+Destination: ./recipes/dev
+
+Preserve home volume? [y/N] y
+Destination: ./dev-home
+
+Delete instance 'dev'? [y/N] y
+```
+
+Declining deletion leaves the instance unchanged. Never overwrite unrelated
+files or a preserved volume. A separately attached home volume remains in
+place. Resolve identity, destinations and choices before interruption or
+mutation. Export and verify the selected recipe against the source while
+available; unload gracefully before preserving a home image. Verify the
+recipe structure, hashes and selected source capabilities. Check the home
+image structure and source/copy SHA-256 fidelity, retaining `SHA256SUMS`
+with `home.qcow2` in the destination directory. Any requested preservation
+or verification failure prevents deletion; report the result and retain the
+original data. A checksum is not a restoration test or encryption.
+
+This is the intended verified preservation workflow, not the current
+`destroy` implementation. The old `--keep-home` file destination and
+`--force` semantics belong to explicit legacy compatibility, not silent
+reinterpretation. Unattended deletion policy beyond explicit preservation
+choices remains to be settled.
 
 ## recipe
 
@@ -214,8 +256,13 @@ Export and apply shareable capabilities
 A recipe is not a machine backup. It includes deliberately selected
 software, skills, configuration, integrations, artifacts and checks.
 The planned plugin extension includes selected Omarchy plugins, their
-origins, revisions, enabled state and shareable settings. Credentials,
-private conversations and unrelated home files are not capabilities to share.
+origins, revisions, enabled state and shareable settings. Selected nonsecret
+configuration may be shared; private journal history, credentials, conversations
+and unrelated home files remain outside ordinary recipes. Preserve current
+secret validation until a deliberate owner-override policy is established.
+Record the actual source Omarchy version; a version difference alone is not
+reason to reject a user-directed installation. Report actual dependency or
+verification failures; do not maintain a compatibility matrix.
 
 Use a directory containing the recipe manifest and selected files. Review
 it before sharing it in Git. Instance disks, SSH keys and private archives
@@ -246,7 +293,8 @@ fauxmarchy recipe check ./recipes/developer
 fauxmarchy recipe apply <path> <instance> [-y, --yes]
 ```
 
-Apply a recipe to an existing compatible instance, not a new one.
+Apply a recipe to an existing instance with matching recipe ownership, not a
+new one. A difference in Omarchy version alone does not prohibit application.
 Use `create -r` to create a new instance from a recipe.
 
 Present the proposed changes and ask `Proceed? [y/N]` before changing
@@ -361,19 +409,14 @@ new recipe, then use `recipe apply` deliberately. Source resolution,
 dependency grouping and plugin support require implementation before
 this help can describe a released command.
 
-## state
+## Private state
 
-```text
-fauxmarchy state export <instance> > private.state.tar.zst
-fauxmarchy state check <instance>
-fauxmarchy state import <instance> < private.state.tar.zst
-```
-
-State archives are private operational records and referenced blobs, not
-shareable recipes or complete home-volume backups. State commands require
-a reachable loaded instance. Import is limited to a fresh or baseline-only
-target. Keep archives out of shared Git repositories. Binary export uses
-stdout; do not mix human messages or JSON into it.
+The instance saves its state automatically. The private journal, manifest and
+referenced blobs reside in its home volume. The state utility remains internal
+and existing private archives retain an explicit legacy access path; there is
+no third mandatory preservation artifact. Select nonsecret capabilities for
+sharing through a recipe. Restoration of recorded system changes outside the
+home on a fresh image requires separate validation and implementation.
 
 ## harness
 
@@ -443,8 +486,11 @@ fauxmarchy image --help
 
 The downloaded Omarchy image is the source. The provisioned Fauxmarchy
 image is the shared system from which new instances are created. The
-current implementation prepares it in place; do not mistake these roles
-for two independently retained disk files.
+current implementation prepares it in place. The planned multi-version
+architecture retains separate prepared images and binds each instance to
+its exact backing image for its lifetime. Neither fetching a newer release
+nor provisioning another image may silently replace that backing file.
+The version-selector syntax and image storage migration remain open.
 
 ```text
 fauxmarchy image build
@@ -465,13 +511,15 @@ follows the channel and `--manifest` selects another manifest. These are
 shared-image operations, not per-instance updates. Review source and
 provenance before replacing an image.
 
-Image maintenance requires all dependent instances unloaded and their
-state established. Replacing the shared backing image can invalidate
-existing overlays even when they are unloaded. Preserve home volumes
-and use the documented reconstruction procedure rather than silently
-changing the image underneath them. `load`, `provision` and `ssh` are
-advanced image-maintenance operations. See [Development](../DEVELOPMENT.md)
-for the underlying architecture and current recovery procedure.
+Until multi-image storage is implemented, image maintenance requires all
+dependent instances unloaded and their state established. Replacing a shared
+backing image can invalidate existing overlays even when unloaded. The new
+architecture must make this an internal invariant, not another ordinary user
+confirmation. `load`, `provision` and `ssh` are advanced image-maintenance
+operations. Provisioning adapts the virtual Omarchy installation for
+Fauxmarchy, including its desktop, runtime and service configuration; ordinary
+users do not provision individual instances manually. See [Development](../DEVELOPMENT.md)
+for current recovery procedures.
 
 ## Advanced operations
 
