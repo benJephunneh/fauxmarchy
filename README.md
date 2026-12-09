@@ -1,9 +1,7 @@
 # Fauxmarchy
 
-> **Documentation for the forthcoming CLI revision.** Commands in this
-> branch describe the intended interface, not the currently released CLI.
-> See [CLI transition](docs/cli-transition.md) for the current equivalents
-> and the remaining implementation decisions.
+> The revised Fauxmarchy CLI is available in this development branch. The
+> transition guide records legacy compatibility and deferred capabilities.
 
 **Give your agent a computer of its own, without giving it yours.**
 
@@ -93,9 +91,8 @@ bash scripts/bootstrap.sh
 ```
 
 The existing bootstrap builds the CLI in the checkout. Use the installed
-`fauxmarchy` wrapper when available. The revised CLI must be in place for
-the following examples; see [the transition guide](docs/cli-transition.md)
-for the currently implemented commands.
+`fauxmarchy` wrapper when available. The checkout executable remains available
+as `./open-computer` for compatibility.
 
 Prepare the shared image once:
 

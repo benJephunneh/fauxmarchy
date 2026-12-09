@@ -1,9 +1,8 @@
 # Using Fauxmarchy
 
-> **Documentation for the forthcoming CLI revision.** Commands in this
-> branch describe the intended interface, not the currently released CLI.
-> See [CLI transition](cli-transition.md) for the current equivalents
-> and the remaining implementation decisions.
+> This guide describes the revised CLI. Legacy aliases remain available for
+> existing scripts and the companion plugin; see [CLI transition](cli-transition.md)
+> for deferred capabilities.
 
 You do not need another assistant just because you have another task. You may
 need another **computer** because the work requires another environment.
@@ -16,10 +15,9 @@ parts of its environment for someone else.
 
 This guide assumes you have followed the [installation instructions](../README.md)
 and have a provisioned base image. The commands use the installed
-`fauxmarchy` wrapper. If it is absent, consult the
-[transition guide](cli-transition.md) for the checkout's current executable
-and syntax. The revised CLI uses `--help` for syntax and `help <command>`
-for practical explanations. See the [CLI reference](cli-reference.md).
+`fauxmarchy` wrapper. If it is absent, use `./open-computer` from the checkout.
+The revised CLI uses `--help` for syntax and `help <command>` for practical
+explanations. See the [CLI reference](cli-reference.md).
 
 ## 1. Develop Omarchy without developing on your own desktop
 
@@ -261,10 +259,11 @@ has two ordinary preservation artifacts:
 
 `fauxmarchy delete dev` will offer to preserve either or both before
 confirming deletion. Requested exports must be verified before the original
-is removed. The planned home archive is a directory with `home.qcow2` and
+is removed. The home archive is a directory with `home.qcow2` and
 `SHA256SUMS`. From that directory, `sha256sum -c SHA256SUMS` checks image
 integrity independently of Fauxmarchy. Copy the image when restoring rather
-than modifying the archival original.
+than modifying the archival original. This verified directory is created by
+the preservation workflow before deletion removes the source instance.
 
 The home already contains `~/.fauxmarchy/`, including its journal and blobs.
 No separate state archive is required. The home does not contain all changes

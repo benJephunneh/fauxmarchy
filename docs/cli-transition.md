@@ -1,9 +1,9 @@
 # CLI transition
 
-This branch is a documentation-led revision. [CLI reference](cli-reference.md)
-defines the intended user interface; [Using Fauxmarchy](using-fauxmarchy.md)
-shows why and how to use it. Neither is proof that the proposed commands
-already work. The implementation baseline is main at
+This branch implements the lifecycle and recipe vocabulary described by the
+[CLI reference](cli-reference.md) and [Using Fauxmarchy](using-fauxmarchy.md).
+The table below records compatibility behavior and capabilities that remain
+deliberately deferred. The implementation foundation is main at
 `9bbcc5a54f00e55b731515b6028e3c048d373796`.
 
 ## Existing commands
@@ -13,28 +13,28 @@ The checkout executable is `./open-computer`; an installed `fauxmarchy`
 wrapper may invoke the same binary. See `--help` on the actual executable
 for its version's options.
 
-| Intended interface | Existing equivalent or limitation |
+| Revised interface | Compatibility or limitation |
 | --- | --- |
-| create NAME | create NAME --no-start |
-| create NAME -l | create NAME |
-| create NAME -o | start NAME (also accepts an existing name; not equivalent to create's strict new-name contract) |
-| load NAME | up NAME |
-| open NAME | open NAME (focus/reuse not guaranteed) |
-| unload NAME | down NAME |
-| list, status, rename | Same names |
-| delete NAME | destroy NAME; legacy --keep-home FILE and --force; interactive preservation and verified directory export are new |
+| create NAME | Creates an unloaded instance; `--no-start` remains an older compatibility spelling |
+| create NAME -l | Loads the new instance without opening a viewer |
+| create NAME -o | Loads and opens the new instance |
+| load NAME | `up NAME` remains a legacy alias and uses the saved graphics mode |
+| open NAME | Reuses a running instance and honors its saved graphics mode; browser focus remains browser-dependent |
+| unload NAME | `down NAME` remains a legacy alias |
+| list, status, rename | Same names; status also reports saved graphics |
+| delete NAME | Interactive verified preservation workflow; `destroy` remains explicit legacy behavior |
 | harness NAME native | harness NAME omarchy |
 | service restart NAME | restart NAME (restarts interface service only) |
 | image build | build |
 | image fetch/status/ssh/provision/compact/kill | base fetch/status/ssh/provision/compact/kill |
 | image load/unload | base up/down |
-| recipe export NAME PATH | recipe init NAME PATH for first export; recipe export NAME PATH for refresh |
-| create NAME -r PATH | install PATH NAME (currently may also update an existing instance, and leaves it running) |
-| recipe apply PATH NAME | install PATH NAME (currently can create a missing instance; revised apply must not) |
-| recipe check PATH [NAME] | verify PATH [NAME]; recipe verify PATH for local archive integrity |
-| recipe diff PATH NAME | recipe diff NAME PATH |
-| recipe update PATH [-a or -A] | New functionality, not the legacy recipe update NAME FILE |
-| Internal state and legacy archives | Existing state export/check/import; no canonical state archive command |
+| recipe export NAME PATH | `recipe init NAME PATH` remains a legacy first-export entry point; refresh asks for confirmation unless `-y` is supplied |
+| create NAME -r PATH | Creates a strict new instance, temporarily loads it for install/verification, then unloads unless `-l` or `-o` was requested |
+| recipe apply PATH NAME | Applies only to an existing instance owned by the matching recipe; it never creates or implicitly adopts a target |
+| recipe check PATH [NAME] | `verify PATH [NAME]` remains a legacy compatibility form |
+| recipe diff PATH NAME | `recipe diff --legacy NAME PATH` preserves the old order |
+| recipe update PATH [-a or -A] | Reports source-aware updates as deferred; legacy two-argument update remains available |
+| Internal state and legacy archives | Hidden explicit state/archive access remains; no state archive command appears in ordinary help |
 | usage, resize, ssh, vnc, compact, provision, kill | Same names |
 
 For example, today:
@@ -55,19 +55,20 @@ fauxmarchy install ./recipes/developer reviewer
 fauxmarchy verify ./recipes/developer reviewer
 ```
 
-The source instance must be running for export. The installation and
-functional verification commands can load a target and synchronize
-the guest-side state tool. Do not describe them as free of all side effects.
+The source instance must be running for export. Recipe creation can
+temporarily load a fresh target to install and verify it, then unload it unless
+`-l` or `-o` was requested. Functional checking of an existing target can load
+it to run guest-side checks; it never creates an instance.
 
 ## Scope and compatibility
 
 The owner has settled the lifecycle, terminology, help organization, recipe
 verbs, consent model, persistent graphics, interactive verified preservation,
-private state within home, multi-version image coexistence and planned update
-interaction. The detailed manuals
-are authored here so implementation can follow a consistent interface.
-No new storage layout, automatic Git modification, image rebuild or
-migration of existing personal instances is authorized by the docs alone.
+private state within home and interactive verified preservation. This revision
+implements those interface decisions while retaining the existing storage
+layout, image guard and personal-instance boundaries. No automatic Git
+modification, image rebuild or migration of existing personal instances is
+included.
 
 Do not remove existing functionality because a command disappears from
 ordinary help. The old `recipe init`, `install`, `verify` and archive
@@ -76,14 +77,14 @@ and private state archive are different formats; preserve their ability
 to be used explicitly. Do not silently reinterpret a v1 recipe archive
 as a v2 operational directory.
 
-There are two ambiguous compatibility boundaries. Old bare `create NAME`
-loads by default; new bare `create NAME` must not. The old and new
-`recipe diff` argument orders are reversed, and old `recipe update NAME
-FILE` applies a recipe rather than discovering newer dependencies. Do
-not guess from whether an argument resembles a path. A viable approach is
-to retain an explicitly legacy entrypoint/mode for old invocations and
-migrate scripts and plugin calls to the canonical interface. The exact
-entrypoint and versioning strategy remain implementation decisions.
+There are two compatibility boundaries. Old bare `create NAME` loaded by
+default; new bare `create NAME` does not. The old and new `recipe diff`
+argument orders are reversed, and old `recipe update NAME FILE` applies a
+recipe rather than discovering newer dependencies. The revised CLI keeps the
+legacy create spelling and hidden archive commands, accepts the old diff order
+when the first argument is a known agent or `--legacy` is supplied, and keeps
+the two-argument update form. It never guesses from an arbitrary argument's
+path-like appearance.
 Keep machine-readable fields and status values compatible with their
 consumers, or provide a documented coordinated migration.
 
@@ -92,6 +93,12 @@ The source still calls the underlying service and state utility
 archive paths and historical documents need not be mechanically renamed.
 The reader-facing help, UI, manuals, messages and examples must agree.
 
+The companion `fauxmarchy-plugin` continues to use `list --json`, `open`,
+`up`, `down`, `start` and `destroy`. Those legacy entry points remain
+available; `up` and `down` delegate to the persistent load/unload behavior.
+Plugin installation and expanded Omarchy plugin portability are outside this
+revision.
+
 ## Matters to establish before release
 
 The following are not reasons to postpone writing the manuals. They are
@@ -99,13 +106,13 @@ specific acceptance questions that the implementation must answer.
 
 | Boundary | Required outcome / unresolved detail |
 | --- | --- |
-| Window focus | Repeated open focuses the same instance's window. Browser mode may have limitations; don't claim more than verified. Check actual instance identity and registry paths. |
-| Loading for recipe work | Existing export/diff require a reachable instance; functional verify currently loads and synchronizes its tool. Set and document the exact precondition or temporary-load policy for export/apply/check/diff. No silent creation, no unapproved mutation before confirmation, no disruption of a running instance on a declined operation. |
+| Window focus | Repeated open reuses the instance-specific window script; browser-tab focus remains browser-dependent. The CLI checks the instance name and registry paths before launching. |
+| Loading for recipe work | Export and diff require a reachable running instance. Create-from-recipe temporarily loads a fresh target and unloads it unless requested otherwise. Apply/check require an existing target; check may load it for functional verification but never creates one. |
 | Functional checks | Checks can execute arbitrary declared commands. Conformity inspection does not apply a recipe, but functional execution is not a sandbox for arbitrary commands. Preserve standalone checks and their timeouts; distinguish integrity from actual functionality. |
 | Fresh creation and attached home | The no-confirmation rule is for fresh instances, not changes to an attached existing home. Resolve or reject unsupported combinations of -r and --home/--home-ref rather than mutating existing private state silently. |
 | Applying to existing instances | Current v2 implementation checks recipe identity; unrelated or unowned instances are rejected. Safe adoption of an already-created baseline-only instance, if desired, needs its own demonstrated policy. |
-| Deletion | Bare delete offers recipe export and home preservation, then final confirmation before interruption. Verify requested exports before removal, preserve the original on failure, retain external homes and never overwrite unrelated destinations. Legacy destroy terminates before checking home disposition; cover the regression. |
-| Graphics | Persist the selected mode; create/load accept -g; repeated same-mode load is a no-op; a different mode on a loaded instance fails without restart or saved-setting mutation. Open honors saved mode. Establish what the viewer can present under none/vnc. |
+| Deletion | Implemented: choices and destinations are resolved before the final confirmation; requested recipe/home preservation is verified; unknown state or verification failure retains the original; external homes are left in place; legacy destroy is retained. |
+| Graphics | Implemented: the selected mode is persisted; create/load accept `-g`; repeated same-mode load is a no-op; a different mode on a loaded instance fails without restart or saved-setting mutation; open honors the saved mode. `none` and `vnc` still depend on their normal viewer/browser presentation. |
 | Shared image | Support multiple prepared Omarchy versions concurrently, each overlay bound to its exact immutable prepared image. Record recipe developed-on version; permit user-directed alternative versions, use native resolution and actual checks, no compatibility matrix. Version selector, image identity layout and migration remain to establish. Preserve existing guard until replaced by the new invariant. |
 | Home and state | Archive a standalone home.qcow2 with SHA256SUMS; verify stable source and copy and image integrity. Preserve the home-local journal, keep legacy state archive access, and establish recorded system reconstruction without a third user artifact. Host registry preferences and older unsplit homes require deliberate restoration treatment. |
 | Secrets | Preserve existing exclusions during interface migration. Familiar secret warnings and explicit human overrides are a proposal; no blanket override, new credential platform or claim that a checksum provides confidentiality. |
@@ -113,16 +120,15 @@ specific acceptance questions that the implementation must answer.
 | Updates | Source-aware discovery, package/commit version resolution, dependency-consistent plans, and safe recipe rewrites are new capabilities. Use native resolver mechanisms where available; do not invent missing metadata or permit unsupported partial Arch upgrades. Decide exact supported source coverage and targeted-selection syntax based on evidence. |
 | Update results | Dry run makes no recipe/instance changes; -a accepts whole dependency groups individually; -A accepts the entire compatible plan. No redundant -y or second prompt. All declined, nothing available, partial acceptance, conflicts and errors have distinct truthful outcomes. |
 | Project integration | Document reviewed recipe directories and private storage exclusions. Current defaults are checkout-relative and environment-overridable. Moving storage or creating project-specific runtime directories is a separate architectural change; no automatic edits to a consuming repo's .gitignore. |
-| Offline help | Deliver the authored content with the CLI. Generate or otherwise share command definitions with concise help to avoid a second drifting option list. Ensure command-specific manuals match supported syntax, including advanced switches and nested commands. |
+| Offline help | Implemented with embedded root and detailed topic help plus Commander command-specific help. The manuals and compatibility table above are the supported syntax; deferred capabilities are called out explicitly. |
 
 ## Proof and sequencing
 
-First implement the lifecycle and existing recipe-operation vocabulary,
-compatibility, persistence of graphics settings, help, and the consent and
-verification boundaries for deletion and existing recipe mutations. Keep
-legacy recovery and state access usable. Verified home preservation may
-be implemented as a subsequent bounded change if needed, but do not present
-the new delete workflow as working until it is established.
+The lifecycle and existing recipe-operation vocabulary, compatibility,
+persistent graphics, offline help, and the consent and verification
+boundaries for deletion and existing recipe mutations are implemented here.
+Legacy recovery and state access remain usable. The remaining work below is
+deferred capability development, not a reason to reinterpret these commands.
 
 Next implement coexisting versioned images and recipe source-version
 metadata, then home restoration of recorded state and source-aware plugin

@@ -1,11 +1,9 @@
 # Fauxmarchy command reference
 
-> **Interface specification, not a release notice.** This is the help and
-> manual text for the intended CLI. The current CLI has not been converted.
-> See [CLI transition](cli-transition.md) for the existing commands, remaining
-> decisions and implementation boundary. Verified preservation, multi-version
-> images, source-aware dependency updates and plugin recipes require new
-> functionality.
+> This is the help and manual text for the revised CLI. Legacy commands remain
+> available through explicit compatibility paths. Multi-version images,
+> source-aware dependency updates and expanded plugin recipes remain deferred;
+> see [CLI transition](cli-transition.md).
 
 Fauxmarchy gives an agent its own computer. The commands below operate on
 those computers and the capabilities you choose to share.
@@ -234,11 +232,11 @@ with `home.qcow2` in the destination directory. Any requested preservation
 or verification failure prevents deletion; report the result and retain the
 original data. A checksum is not a restoration test or encryption.
 
-This is the intended verified preservation workflow, not the current
-`destroy` implementation. The old `--keep-home` file destination and
-`--force` semantics belong to explicit legacy compatibility, not silent
-reinterpretation. Unattended deletion policy beyond explicit preservation
-choices remains to be settled.
+This is the verified preservation workflow. The old `--keep-home` file
+destination and `--force` semantics belong to explicit legacy compatibility,
+not silent reinterpretation. `delete` remains interactive; unattended callers
+should use the explicit legacy `destroy` command and accept its different
+semantics.
 
 ## recipe
 
@@ -260,9 +258,10 @@ origins, revisions, enabled state and shareable settings. Selected nonsecret
 configuration may be shared; private journal history, credentials, conversations
 and unrelated home files remain outside ordinary recipes. Preserve current
 secret validation until a deliberate owner-override policy is established.
-Record the actual source Omarchy version; a version difference alone is not
-reason to reject a user-directed installation. Report actual dependency or
-verification failures; do not maintain a compatibility matrix.
+The current single-image implementation retains the existing base-image guard.
+Recording and selecting among multiple source Omarchy versions is deferred;
+report actual dependency or verification failures rather than maintaining a
+compatibility matrix.
 
 Use a directory containing the recipe manifest and selected files. Review
 it before sharing it in Git. Instance disks, SSH keys and private archives
@@ -406,8 +405,9 @@ Report skipped or unresolved sources and failures explicitly. Do not claim
 a successful change when nothing changed. Updating a recipe does not
 install software into any instance or onto the host. Review and test the
 new recipe, then use `recipe apply` deliberately. Source resolution,
-dependency grouping and plugin support require implementation before
-this help can describe a released command.
+dependency grouping and plugin support are deferred in this revision. The
+command reports that it is unavailable without changing the recipe or an
+instance.
 
 ## Private state
 
