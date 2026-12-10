@@ -21,6 +21,72 @@ Node.js and npm (to build the CLI)
 virgl is not optional. A GPU-less guest starts Hyprland, reports a monitor, and
 scans out pure black — see "Troubleshooting".
 
+### Disk space
+
+Fauxmarchy stores one provisioned Omarchy image for all instances, rather
+than making a full copy of the operating system for each. Each instance
+has a writable QCOW2 system overlay and, ordinarily, its own QCOW2 home
+volume. These images grow as blocks are written; their virtual capacities
+are not amounts reserved on the host.
+
+| Storage | Size or capacity |
+| --- | --- |
+| Pinned Omarchy image download | 4,182,376,448 bytes (4.18 GB, or 3.90 GiB), shared by all instances |
+| Provisioned shared image | About 4 GB after compaction in an earlier documented build; the current size depends on provisioning |
+| System disk per instance | 40 GiB virtual capacity, with only changed blocks stored in the overlay |
+| Home volume per instance | 16 GiB virtual capacity by default; allocated as needed |
+| Home archive or copy | Additional space for a copy of the home image |
+
+The first build also requires room for the checkout, npm dependencies,
+unpacked kernel files, package installation, and temporary image files.
+In particular, compaction writes a replacement image before removing
+the old one, and a new download may coexist with an existing image.
+Allow about 20 GiB of free host disk space for image preparation, and
+budget a further 10 GiB per modest development instance as a starting
+point: about 30 GiB for one instance, or 50 GiB for three. These are
+planning allowances, not measured minimum requirements or measured
+average consumption. Large source trees, build outputs, containers,
+package caches, and agent logs may require substantially more space.
+A default instance presents 56 GiB of total virtual disk capacity;
+its host allocation can approach that amount, with image overhead,
+as both disks fill. The shared base and archives require additional
+space.
+
+To inspect the home volume as seen by the guest, use the CLI:
+
+```bash
+fauxmarchy list --usage
+fauxmarchy usage dev
+```
+
+The usage commands report virtual home capacity and, for a reachable
+running instance, filesystem usage within the guest. They do not
+report total host disk consumption. To increase the home capacity by
+4 GiB, use `fauxmarchy resize dev +4G`. Resizing does not immediately
+allocate all the additional space, and shrinking is not supported. To choose a different default for new
+home volumes, set `FAUXMARCHY_HOME_DISK_SIZE` before creation, for
+example to `24G`.
+
+To measure the space occupied on the host, run the following from the
+checkout after preparing the image and creating an instance named
+`dev`:
+
+```bash
+du -sh master/base_image master/unpacked agents
+du -h agents/dev/disk.qcow2 agents/dev/home.qcow2
+df -h .
+```
+
+The paths above assume the default storage locations and a locally owned
+home volume. If you set `FAUXMARCHY_BASE_DIR`, `FAUXMARCHY_UNPACKED_DIR`,
+or `FAUXMARCHY_AGENTS_DIR`, inspect those locations instead; include any
+externally attached home volumes and archives separately. On a
+copy-on-write host filesystem, per-file allocated sizes may include
+shared extents, so their sum need not equal exclusive physical
+consumption. Monitor free space on the actual host filesystems.
+Unloading an instance retains its disks, and deleting files inside an
+instance does not necessarily reclaim the corresponding host allocation.
+
 ## Quick start
 
 ```bash

@@ -36,9 +36,13 @@ developers.
 
 ## Getting started
 
-Fauxmarchy runs on x86-64 Linux with KVM. See
-[host requirements](DEVELOPMENT.md#requirements) before building the shared
-image and creating your first instance.
+Fauxmarchy runs on x86-64 Linux with KVM. The shared Omarchy image is a
+4.18 GB download, and instances allocate disk space as they are used.
+For a first installation and one modest development instance, allow
+about 30 GiB of free host disk space as a planning estimate. See
+[host requirements](DEVELOPMENT.md#requirements) and
+[disk space](DEVELOPMENT.md#disk-space) for capacities, additional instances,
+and temporary storage requirements.
 
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy.git

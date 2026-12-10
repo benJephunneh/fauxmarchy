@@ -467,7 +467,11 @@ fauxmarchy ssh <instance> [command...]
 ```
 
 Inspect home volume capacity and usage, increase its size (for example
-`+4G` or `24G`), or access its shell. Shrinking is not supported.
+`+4G` or `24G`), or access its shell. Home usage is reported from the
+running guest's filesystem, not as total host disk allocation. The
+default home capacity is 16 GiB. Shrinking is not supported. See
+[disk space](../DEVELOPMENT.md#disk-space) for storage planning and
+measurement of host consumption.
 Inspect the current state and requirements before resizing. SSH executes
 on the instance, not on the host. It does not require another model.
 Do not treat a failed SSH command as success.
