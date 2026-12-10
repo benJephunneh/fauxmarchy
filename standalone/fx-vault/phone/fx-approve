@@ -1,0 +1,148 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# fx-approve — the phone's half of the credential broker.
+#
+# This is the version with no host key: the pass store lives here, the fingerprint
+# happens here, and the secret is sealed to the host's public key before it leaves.
+# The host never holds the store's key, so there is no cache TTL to argue about.
+#
+# What it needs: termux-api (fingerprint), gnupg, git, age, jq, curl, and a pass
+# store cloned from the same remote the desktop uses.
+#
+#   fx-approve pair            show the host key to pin, if the config has none
+#   fx-approve watch           poll forever, asking for a fingerprint per request
+#   fx-approve once            one polling pass (for testing)
+#   fx-approve deny ID NONCE   refuse a request
+#
+# The secret is piped from pass to age and never printed, written to a log or put in
+# a variable that could leak into `set -x`.
+set -uo pipefail
+# Do not load phone configuration or reach a real relay/store before hardening.
+echo 'Phone activation is disabled in this development baseline.' >&2
+exit 78
+
+# Legacy implementation retained below for migration.
+umask 077
+
+CFG="${FX_APPROVE_CONFIG:-$HOME/.config/fx-vault-dev/phone.conf}"
+# shellcheck disable=SC1090
+[ -r "$CFG" ] && . "$CFG"
+
+: "${FX_RELAY:?set FX_RELAY in $CFG, e.g. https://ntfy.example.invalid}"
+: "${FX_TOPIC:?set FX_TOPIC}"
+: "${FX_TOKEN:?set FX_TOKEN}"
+: "${FX_BROKER_KEY:?set FX_BROKER_KEY from 'fx-vault pubkey' on the host}"
+PASS_DIR="${FX_PASS_DIR:-$HOME/.password-store}"
+FX_REPLY_TOPIC="${FX_REPLY_TOPIC:-$FX_TOPIC-reply}"
+SINCE_FILE="${FX_SINCE_FILE:-$HOME/.local/state/fx-vault-dev/phone/since}"
+STATE_DIR="$(dirname "$SINCE_FILE")"
+SEEN_FILE="$STATE_DIR/seen-ids"
+mkdir -p "$STATE_DIR"
+
+need() { command -v "$1" >/dev/null || { echo "missing $1 — pkg install $2" >&2; exit 1; }; }
+need curl curl
+need jq jq
+need age age
+need pass pass
+
+auth=(-H "Authorization: Bearer $FX_TOKEN")
+
+fingerprint() {
+  local out
+  out=$(termux-fingerprint 2>/dev/null) || return 1
+  [ "$(printf '%s' "$out" | jq -r '.auth_result // empty')" = "AUTH_RESULT_SUCCESS" ]
+}
+
+# The pinned key is the whole trust anchor. A relay that could answer requests could
+# also poison the key, so a trailer naming a different key is refused outright.
+check_key() {
+  local offered="$1"
+  [ -z "$offered" ] && { echo "the request names no host key" >&2; return 1; }
+  if [ "$offered" != "$FX_BROKER_KEY" ]; then
+    echo "refusing: request names $offered, but this phone is paired with $FX_BROKER_KEY" >&2
+    return 1
+  fi
+}
+
+reply() { # reply <body>
+  curl -fsS -X POST "${auth[@]}" -H "Content-Type: text/plain" --data-binary "$1" \
+    "$FX_RELAY/$FX_REPLY_TOPIC" >/dev/null
+}
+
+approve_one() { # approve_one <json-message>
+  local msg body fields id nonce account tool box
+  msg=$(printf '%s' "$1" | jq -r '.message // empty')
+  fields=$(printf '%s' "$msg" | grep -o 'fx:{.*}' | tail -1 | sed 's/^fx://')
+  [ -z "$fields" ] && { echo "no fx: trailer — not for this app" >&2; return 0; }
+  id=$(printf '%s' "$fields" | jq -r '.id')
+  nonce=$(printf '%s' "$fields" | jq -r '.nonce')
+  account=$(printf '%s' "$fields" | jq -r '.account')
+  entry=$(printf '%s' "$fields" | jq -r '.path // .account')
+  tool=$(printf '%s' "$fields" | jq -r '.tool // "fill"')
+
+  # One answer per request, even if the relay redelivers it.
+  if grep -qxF "$id" "$SEEN_FILE" 2>/dev/null; then
+    echo "(already answered $id)"
+    return 0
+  fi
+
+  echo
+  printf '%s\n' "$msg" | grep -v '^fx:'
+  echo
+  check_key "$(printf '%s' "$fields" | jq -r '.to // empty')" || return 0
+
+  if ! fingerprint; then
+    echo "no fingerprint — leaving $id pending" >&2
+    return 0
+  fi
+
+  if ! PASSWORD_STORE_DIR="$PASS_DIR" pass show "$entry" >/dev/null 2>&1; then
+    echo "no pass entry '$entry' in $PASS_DIR" >&2
+    return 0
+  fi
+
+  # One pipeline, no intermediates: decrypt, frame, seal, base64. The plaintext is
+  # never a shell variable and never touches the filesystem.
+  box=$(
+    { printf 'fauxmarchy:v1:%s:%s:' "$id" "$nonce"
+      PASSWORD_STORE_DIR="$PASS_DIR" pass show "$entry" | head -1
+    } | age -r "$FX_BROKER_KEY" | base64 -w0
+  ) || { echo "could not seal the answer" >&2; return 0; }
+
+  reply "sealed $id $nonce $box" && { echo "$id" >> "$SEEN_FILE"; echo "approved $id ($account, $tool)"; }
+}
+
+case "${1:-watch}" in
+  pair)
+    echo "Pin this on the phone as FX_BROKER_KEY:"
+    echo "  run 'fx-vault pubkey' on the host"
+    ;;
+  deny)
+    : "${2:?usage: fx-approve deny ID NONCE}"
+    : "${3:?usage: fx-approve deny ID NONCE}"
+    reply "deny $2 $3" && echo "denied $2"
+    ;;
+  once|watch)
+    since=0
+    [ -r "$SINCE_FILE" ] && since=$(cat "$SINCE_FILE")
+    while :; do
+      out=$(curl -fsS "${auth[@]}" "$FX_RELAY/$FX_TOPIC/json?poll=1&since=$since" 2>/dev/null) || true
+      if [ -n "$out" ]; then
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          # Step back a second so two messages in the same tick are both read;
+          # duplicates are handled by the seen-ids file, not by the clock.
+          since=$(( $(printf '%s' "$line" | jq -r '.time // 0') - 1 ))
+          approve_one "$line"
+        done <<< "$(printf '%s' "$out" | jq -c 'select(.event=="message")')"
+        [ -n "$since" ] && printf '%s' "$since" > "$SINCE_FILE"
+      fi
+      [ "${1:-watch}" = "once" ] && break
+      sleep "${FX_POLL_SECONDS:-10}"
+    done
+    ;;
+  *)
+    echo "usage: fx-approve [pair|watch|once|deny ID NONCE]" >&2
+    exit 1
+    ;;
+esac

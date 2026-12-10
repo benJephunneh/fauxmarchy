@@ -1,0 +1,42 @@
+# Historical example only; do not deploy from the extraction baseline.
+# ntfy, self-hosted, as the approval relay
+#
+# Why self-host: on ntfy.sh the topic name is the only secret guarding an approval,
+# and anyone who can read the topic can send an answer. Here, the answer topic is
+# writable only by the one account the phone is signed in as, and the question topic
+# is writable only by the broker's account.
+#
+#   fx-vault            broker writes, phone reads     (the questions)
+#   fx-vault-reply      phone writes, broker reads     (the answers)
+#
+# The guest is neither account. It never learns a credential for this server, which
+# is what stops it from approving its own request.
+
+base-url: "https://ntfy.example.invalid"
+listen-http: "127.0.0.1:2586"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "72h"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+behind-proxy: false
+attachment-cache-dir: "/var/cache/ntfy/attachments"
+enable-signup: false
+keepalive-interval: "45s"
+manager-interval: "1m"
+# A phone that reconnects after a while should not be rate-limited out of its own
+# approvals; the broker polls every few seconds.
+visitor-request-limit-burst: 120
+visitor-request-limit-replenish: "1s"
+visitor-request-limit-exempt-hosts: []
+
+# After `ntfy user add` for the two accounts below, apply:
+#
+#   ntfy access broker  fx-vault        rw
+#   ntfy access phone   fx-vault        ro
+#   ntfy access phone   fx-vault-reply  wo      # write-only: it cannot read answers back
+#   # and nothing else for either: default access is deny-all
+#
+# The phone account's write-only access to the reply topic is the property that
+# matters. A read permission there would let a compromised phone replay other
+# people's answers, and a read permission on fx-vault is what tells the phone there
+# is something to answer.

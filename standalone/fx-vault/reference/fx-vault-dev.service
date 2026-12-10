@@ -1,0 +1,34 @@
+# Reference only. The broker intentionally refuses startup. Do not install or enable this unit.
+[Unit]
+Description=fx-vault development broker (not enabled)
+# Adjust this and ExecStart to the actual checkout when installing elsewhere.
+Documentation=file:%h/.local/share/fx-vault-dev/README.md
+# The guest reaches this on 127.0.0.1:7788 through QEMU's user-network alias
+# (10.0.2.2). Nothing else should be listening there.
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node %h/.local/share/fx-vault-dev/broker.js
+Restart=no
+RestartSec=2
+# The broker reads `pass` and therefore needs the GPG agent that belongs to the
+# graphical session; a system service would have no keyring to talk to.
+Environment=GNUPGHOME=%h/.gnupg
+Environment=PATH=/usr/bin:/usr/local/bin:%h/.local/bin
+
+# Hardening: it needs the password store, its own state directory and the socket,
+# and nothing else. No new privileges, no writable /usr, no network servers beyond
+# its two listeners.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/fx-vault-dev %h/.config/fx-vault-dev
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=default.target
