@@ -1,9 +1,14 @@
 # CLI transition
 
-This branch implements the lifecycle and recipe vocabulary described by the
-[CLI reference](cli-reference.md) and [Using Fauxmarchy](using-fauxmarchy.md).
-The table below records compatibility behavior and capabilities that remain
-deliberately deferred. The revised CLI has been integrated into `main`.
+The lifecycle and recipe operations described by the
+[CLI reference](cli-reference.md) and [Using Fauxmarchy](using-fauxmarchy.md)
+are integrated into `main`. The documentation adopts *environment manifest*
+and *environment package* in place of recipe terminology, while retaining
+`recipe`, `-r`, and `recipe.json` as the working CLI and file conventions.
+The adopted filename `environment.json` and proposed `manifest` command
+require a separate implementation revision that preserves compatibility
+with existing packages. The table below records current behavior and
+capabilities that remain deferred.
 
 ## Existing commands
 

@@ -70,8 +70,14 @@ levels of detail, not different operations.
 An **instance** is an independently managed computer. An **agent** is the
 AI operating it through an agent **harness**. A **session** is a conversation
 or working session. The **host** is the computer running Fauxmarchy.
-An **image** supplies the operating system for new instances. A **recipe**
-describes selected capabilities that another instance can acquire.
+An **image** supplies the operating system for new instances. An
+**environment manifest** declares selected capabilities that another
+instance can acquire. The manifest and its accompanying files constitute
+an **environment package**. This version of the CLI calls these recipes:
+its command is `recipe`, its creation option is `-r`, and the manifest
+filename is `recipe.json`. The adopted name `environment.json` and
+proposed `manifest` command await implementation. The syntax below
+remains the syntax of the current CLI.
 
 Creating an instance gives it persistent storage. Loading it runs the
 computer. Opening it presents the desktop. Unloading it shuts it down
@@ -117,13 +123,14 @@ A recipe does not supply another person's login.
 Codex is the current default harness; see [harness](#harness). The normal
 desktop uses `gl` and requires a suitable render node; `vnc` and `none`
 are alternatives for work that does not depend on that desktop path. The
-chosen graphics mode persists with the instance. A recipe records its source
-Omarchy version; a user may deliberately choose another prepared version
-when multi-version support is available. Version-selection syntax is not
-settled; see the transition guide.
+chosen graphics mode persists with the instance. Recording a manifest's
+source Omarchy version and choosing among coexisting prepared images are
+deferred; see the transition guide.
 `--dev` is for Fauxmarchy development, not a requirement for developing
 other software. `--home` copies a home volume; `--home-ref` attaches one
-in place. An attached volume is not a fresh private environment. Combining
+in place. An attached volume is not a fresh private environment. Do not
+load multiple instances with the same writable home volume simultaneously.
+Combining
 a recipe with an existing home volume needs an explicit compatibility policy
 before it can be supported; see the transition guide.
 

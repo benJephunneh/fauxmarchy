@@ -13,8 +13,9 @@ changed is the guest and every layer between the host and it.
 ## Requirements
 
 ```
-Linux host with /dev/kvm and a DRM render node (/dev/dri/renderD128)
-qemu-desktop, curl, openssh, socat, ImageMagick (for probes)
+x86-64 Linux host with /dev/kvm and a DRM render node (/dev/dri/renderD128)
+QEMU/KVM (qemu-desktop on Arch), curl, OpenSSH, socat, ImageMagick (for probes)
+Node.js and npm (to build the CLI)
 ```
 
 virgl is not optional. A GPU-less guest starts Hyprland, reports a monitor, and
@@ -474,6 +475,13 @@ Nothing is baked into the image: a new user gets the account default until they
 choose, which is the only default that survives a year.
 
 ## The state manifest
+
+The user-facing term for the shareable declaration is *environment manifest*,
+and the manifest with its accompanying files is an *environment package*.
+The following design record retains the implemented recipe terminology,
+including `recipe.json`, the existing CLI, and internal state identifiers.
+The adopted name `environment.json` awaits implementation; see the
+[CLI transition](docs/cli-transition.md).
 
 A guest disk is a block diff against one base image: it cannot be paired with a
 different Omarchy, and it is gigabytes to copy. So what the machine *is supposed
