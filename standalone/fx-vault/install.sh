@@ -14,8 +14,17 @@ if [[ -e "$dest" || -L "$dest" ]]; then
 fi
 mkdir -m 700 -- "$dest"
 # The allowlist excludes local config, keys, password stores, and logs.
-cp -R -- "$src/package.json" "$src/broker.js" "$src/digest.js" \
-    "$src/sealed.js" "$src/transport" "$src/fx-vault.js" \
-    "$src/phone" "$src/reference" "$src/test" \
-    "$src/README.md" "$src/SECURITY.md" "$src/NOTICE.md" "$src/LICENSE" "$dest/"
+# Copy files, not directory trees: local additions cannot hitch a ride.
+for file in AGENTS.md LICENSE NOTICE.md README.md SECURITY.md package.json \
+    broker.js digest.js sealed.js fx-vault.js install.sh \
+    transport/ntfy.js phone/fx-approve \
+    reference/ntfy-server.yml reference/fx-vault-dev.service \
+    test/standalone.test.js test/vault.test.js test/vault-digest.test.js test/vault-sealed.test.js; do
+    if [[ ! -f "$src/$file" || -L "$src/$file" ]]; then
+        echo "Missing or symbolic-link package file: $file" >&2
+        exit 66
+    fi
+    mkdir -p -- "$dest/$(dirname -- "$file")"
+    cp --preserve=mode -- "$src/$file" "$dest/$file"
+done
 printf 'Staged a development package at %s. No service has been started.\n' "$dest"

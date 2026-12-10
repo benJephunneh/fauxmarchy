@@ -103,7 +103,7 @@ async function main(argv) {
   process.exit(2);
 }
 
-main(process.argv.slice(2)).catch((err) => {
-  console.error(err.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  console.error("Human approval CLI is disabled in this development baseline.");
+  process.exitCode = 78;
+}

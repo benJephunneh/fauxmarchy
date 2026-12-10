@@ -15,6 +15,9 @@ test("standalone: startup and phone operation are guarded before configuration i
   const child = spawnSync(process.execPath, [path.join(root, "broker.js")], { encoding: "utf8" });
   assert.equal(child.status, 78);
   assert.match(child.stderr, /Production startup is disabled/);
+  const human = spawnSync(process.execPath, [path.join(root, "fx-vault.js"), "list"], { encoding: "utf8" });
+  assert.equal(human.status, 78);
+  assert.match(human.stderr, /Human approval CLI is disabled/);
   const phone = spawnSync("bash", [path.join(root, "phone/fx-approve"), "once"], { encoding: "utf8" });
   assert.equal(phone.status, 78);
   assert.match(phone.stderr, /Phone activation is disabled/);
