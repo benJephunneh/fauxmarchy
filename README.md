@@ -48,19 +48,22 @@ and temporary storage requirements.
 
 | Location | Purpose |
 | --- | --- |
-| `~/.local/share/fauxmarchy/` | Installation checkout, shared image, and instance storage by default |
+| `~/.local/share/fauxmarchy/` | Installed product, shared image, and instance storage by default |
 | `~/.local/bin/fauxmarchy` | Host CLI launcher |
 | `~/.agents/skills/fauxmarchy/` | Host-side Codex Skill |
 
-These are the defaults for a new user-level installation. Existing
-installations and explicit storage overrides remain valid.
+Clone the source repository wherever you keep your Git repositories.
+The installer builds an independent product in the default installation
+directory; it is not a Git checkout and does not depend on the source
+repository after installation. Existing installations and explicit
+storage overrides remain valid.
 
 ### Install with an agent
 
 Give the following prompt to Codex or another agent with shell access to the
 host computer.
 
-> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Use the default locations for a new installation. Then install the bundled Skill on the host for use in future sessions.
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Keep the source repository wherever I normally keep Git repositories; install the product in its default location. Then install the bundled Skill on the host for use in future sessions.
 >
 > Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
 >
@@ -73,25 +76,30 @@ instances and image state before making changes. Do not create a second
 installation or move existing state merely to adopt the default paths.
 See [existing installations](DEVELOPMENT.md#existing-installations-and-relocation).
 
-On a fresh installation:
+On a fresh installation, from the directory where you keep source repositories:
 
 ```bash
-mkdir -p "$HOME/.local/share"
-git clone https://github.com/benJephunneh/fauxmarchy.git "$HOME/.local/share/fauxmarchy"
-cd "$HOME/.local/share/fauxmarchy"
-bash scripts/bootstrap.sh
-bash scripts/install-skill.sh
-./fauxmarchy image build
-./fauxmarchy create dev -o
+git clone https://github.com/benJephunneh/fauxmarchy.git
+cd fauxmarchy
+bash scripts/install.sh
+bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh"
+"$HOME/.local/bin/fauxmarchy" image build
+"$HOME/.local/bin/fauxmarchy" create dev -o
 ```
 
-Bootstrap builds the CLI and installs the host launcher at
-`~/.local/bin/fauxmarchy` when run from the default installation.
+Run the installer as your own user, without sudo. It exports the checked-out
+commit into a staging directory, builds the CLI there, and installs the
+result at `~/.local/share/fauxmarchy/` with a launcher at
+`~/.local/bin/fauxmarchy`. Uncommitted source changes, Git history,
+and the source checkout's private runtime state are not installed.
+The image build prepares the shared Omarchy image inside the installation,
+not in the source repository. You may remove the source checkout afterward.
+
 Use `fauxmarchy` from any working directory if `~/.local/bin` is on
-your PATH, or invoke the launcher by its full path. Bootstrap leaves
-the launcher unchanged in other checkouts; run
-`bash scripts/install-launcher.sh` explicitly to use a custom checkout.
-The launcher installer refuses to replace a different existing launcher.
+your PATH, or invoke the launcher by its full path. The installer refuses
+to replace an existing installation or launcher or silently migrate
+runtime state from a development checkout. It is a fresh-install path;
+existing installations require a deliberate update or relocation.
 Reuse a prepared image rather than rebuild it merely to install the
 Skill or create another instance.
 
@@ -99,7 +107,8 @@ The bundled [Fauxmarchy Skill](skills/fauxmarchy/SKILL.md) teaches the
 host-side agent to operate the installed product. The installer copies
 the complete Skill to `~/.agents/skills/fauxmarchy` for Codex. For another
 harness that supports Agent Skills, supply its documented user-level
-Skills directory to `bash scripts/install-skill.sh DIRECTORY`.
+Skills directory to
+`bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh" DIRECTORY`.
 Run the installer as the user who runs the host agent, without sudo.
 Use a new agent session to verify discovery. The Skill belongs to the
 host; it does not authenticate the separate agent inside a guest.

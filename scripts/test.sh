@@ -31,6 +31,7 @@ run "service tests" bash -c '
 '
 run "host bootstrap syntax" bash -n scripts/bootstrap.sh
 run "host launcher installation" bash scripts/test-install-launcher.sh
+run "independent installation" bash scripts/test-install.sh
 run "provision.sh syntax" bash -n master/setup/provision.sh
 run "guest script syntax" bash -c 'for f in master/setup/guest/*; do bash -n "$f" || exit 1; done'
 run "pi symlink regression" bash master/setup/tests/pi-symlink.sh

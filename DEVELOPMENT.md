@@ -68,7 +68,8 @@ home volumes, set `FAUXMARCHY_HOME_DISK_SIZE` before creation, for
 example to `24G`.
 
 To measure the space occupied on the host, run the following from the
-checkout after preparing the image and creating an instance named
+installed product (or the development checkout if operating it directly)
+after preparing the image and creating an instance named
 `dev`:
 
 ```bash
@@ -90,42 +91,51 @@ instance does not necessarily reclaim the corresponding host allocation.
 ## Quick start
 
 ```bash
-mkdir -p "$HOME/.local/share"
-git clone https://github.com/benJephunneh/fauxmarchy.git "$HOME/.local/share/fauxmarchy"
-cd "$HOME/.local/share/fauxmarchy"
-bash scripts/bootstrap.sh           # build the CLI and install the host launcher
-bash scripts/install-skill.sh       # install the bundled host-side agent Skill
-./fauxmarchy image build            # fresh installation only: fetch and provision
-./fauxmarchy create myagent -o      # create, load, and open the instance
+git clone https://github.com/benJephunneh/fauxmarchy.git
+cd fauxmarchy
+bash scripts/install.sh
+bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh"
+"$HOME/.local/bin/fauxmarchy" image build
+"$HOME/.local/bin/fauxmarchy" create myagent -o
 ```
 
 See [Getting started](README.md#getting-started) for the agent installation prompt,
 other harnesses, safe Skill updates, and guest authentication. Do not rebuild an
 existing shared image merely to update the host-side Skill.
 
-The default installation is `~/.local/share/fauxmarchy/`, with the CLI
-launcher at `~/.local/bin/fauxmarchy` and the host Codex Skill at
-`~/.agents/skills/fauxmarchy/`. Bootstrap builds the CLI because
-`./fauxmarchy` is a symlink into `cli/dist` and dangles in a fresh clone.
-At the default installation directory, bootstrap also installs the
-user-level launcher. From another checkout, bootstrap builds without
-changing the host launcher. Use `bash scripts/install-launcher.sh` to
-register a custom checkout deliberately. The installer accepts an
-existing matching symlink and refuses any different launcher.
+The source repository and installed product are separate. Clone the source
+wherever you keep repositories. The default installed product is
+`~/.local/share/fauxmarchy/`, with its CLI launcher at
+`~/.local/bin/fauxmarchy` and host Codex Skill at
+`~/.agents/skills/fauxmarchy/`.
 
-A source checkout used for development need not reside at the default
-installation path. The CLI's runtime root remains its actual checkout;
-the base, kernel, and instance storage defaults remain relative to
-that root, with existing environment overrides honored.
+`scripts/install.sh` exports the selected source commit without Git
+history or uncommitted files, builds in a staging directory beside the
+installation, then publishes the built tree and registers its launcher.
+The distribution includes the image manifest, provisioning and service
+sources, scripts, documentation, and Skill needed to operate the product.
+Its runtime root is the installed tree, so the default base, kernel, and
+instance storage remain relative to that tree. Explicit storage overrides
+are honored. Removing the source repository does not remove installed
+software or instances.
+
+For development, run `bash scripts/bootstrap.sh` from a source checkout.
+This builds the CLI in place without installing it or changing the host
+launcher. `./fauxmarchy` is a symlink into `cli/dist`, which dangles
+until the build. Invoke that checkout's CLI directly for development;
+its default state paths are local to the checkout. The low-level
+`scripts/install-launcher.sh` helper registers a built tree only when
+deliberately requested; it refuses a different existing launcher.
+Do not register a development checkout by accident.
 
 If it runs, the result is meant to be **this** desktop, not stock Omarchy: floating
 windows with a bottom bar, the workstation's key repeat, the version pin, the
 update guard, the viewer's keyboard handling and Super translation, and the
 harness wiring. All of that is provisioning, and `build` runs it — see below.
 
-The clone carries no guest image. `build` downloads the pinned one (4.1 GB,
-sha256 checked) on first run and hands off to `base fetch`, which you can also
-run on its own.
+Neither the clone nor the fresh installed tree carries a guest image.
+`build` downloads the pinned one (4.1 GB, sha256 checked) on first run
+and hands off to `base fetch`, which you can also run on its own.
 
 `base fetch` downloads the published preinstalled image and the `unpacked/`
 kernel files, verifying the image against its sha256, and records provenance in
@@ -149,11 +159,15 @@ carrying 4 GB through git.
 
 ## Existing installations and relocation
 
-The installation conventions do not migrate existing checkouts or their
-instances. A checkout may contain the shared QCOW2 image, system overlays,
-home volumes, SSH keys, and registry records. Registry records and disk
-backing chains can contain absolute paths. Do not move the checkout,
-repoint the launcher, or change storage overrides as an ordinary update.
+The fresh installer does not migrate or update existing installations.
+It refuses an occupied installation destination, a discovered existing
+launcher, or existing runtime state in the source checkout's default
+storage directories. Other existing installations must be identified by
+the operator before installation. A legacy checkout may contain the
+shared QCOW2 image, system overlays, home volumes, SSH keys, and registry
+records. Registry records and disk backing chains can contain absolute
+paths. Do not move the checkout, repoint the launcher, or change storage
+overrides as an ordinary update.
 
 For a deliberate relocation, first resolve the actual installation and
 storage paths (including external home volumes), stop every affected
@@ -165,8 +179,12 @@ and boot correctly before retiring the old installation. Do not rebase
 against a newly built image, copy authentication files into new guests,
 or change the base identity guard to make a relocation appear successful.
 
-No automatic relocation is provided by bootstrap or the launcher and
-Skill installers.
+No automatic relocation or in-place product upgrade is provided by the
+fresh installer. Bootstrap and the launcher and Skill helpers do not
+migrate instances. If launcher registration fails after the staged tree
+has been installed, resolve the reported conflict and run the installed
+tree's `scripts/install-launcher.sh`; do not delete the installed tree
+to work around a conflict.
 
 ## How a guest is put together
 

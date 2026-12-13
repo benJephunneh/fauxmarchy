@@ -11,9 +11,9 @@ corresponding source when the license requires it.
 
 ## Canonical names
 
-- Checkout: `./fauxmarchy` (tracked symlink to `cli/dist/fauxmarchy`).
+- Source checkout: any directory; `./fauxmarchy` is a tracked symlink to `cli/dist/fauxmarchy`.
 - Built bundle: `cli/dist/fauxmarchy.js`; npm package `@fauxmarchy/cli`.
-- Default installation: `~/.local/share/fauxmarchy/`.
+- Default installation: `~/.local/share/fauxmarchy/`, independent of the source Git repository.
 - Installed command: `~/.local/bin/fauxmarchy` (on PATH, `fauxmarchy`).
 - Host-side Codex Skill: `~/.agents/skills/fauxmarchy/`.
 - Host settings: `FAUXMARCHY_` prefix. An explicitly supplied canonical value
@@ -57,9 +57,9 @@ relocation](../DEVELOPMENT.md#existing-installations-and-relocation).
 Older `oc-*` tools, disk labels, state formats, protocol fields and paths likewise
 remain where they are functional contracts rather than product branding. This
 revision does not migrate or rebuild existing guests. The vault user-unit
-source template now uses the canonical checkout name; on installation, adjust
-its checkout path to the real repository location. Already-installed units
-are not changed. The new names become
+source template uses the default installed product path; for custom
+installations, adjust the path to the actual product location.
+Already-installed units are not changed. The new names become
 visible inside a guest when its service artifacts are appropriately updated;
 renaming source files does not retroactively modify installed images.
 

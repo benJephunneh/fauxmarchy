@@ -30,11 +30,14 @@ fauxmarchy list --json
 The default installation is `~/.local/share/fauxmarchy/`; its host launcher
 is `~/.local/bin/fauxmarchy`, and its Codex Skill is
 `~/.agents/skills/fauxmarchy/`. If the command is not on PATH, try the
-installed launcher by its full path. Resolve the actual checkout before
+installed launcher by its full path. Resolve the actual installation before
 using it: existing installations may be elsewhere. If no launcher exists,
-locate the existing checkout and use `./fauxmarchy`. Do not create a
-second installation or move existing state to make the paths conventional.
-A fresh checkout needs its CLI built; see [DEVELOPMENT.md](../DEVELOPMENT.md).
+locate the installed tree or legacy checkout and use its `./fauxmarchy`.
+Do not create a second installation or move existing state to make the paths
+conventional. The installed product is independent of the source Git
+repository; for a fresh installation use `scripts/install.sh` from the
+source repository. For a development build use `scripts/bootstrap.sh`.
+See [DEVELOPMENT.md](../DEVELOPMENT.md).
 Do not rebuild the base image merely to obtain a working CLI.
 
 Use the registry output to identify the intended guest, its harness, SSH port, app port and desktop URL. Do not assume a fixed guest name or port.
