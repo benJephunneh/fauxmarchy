@@ -10,7 +10,7 @@ Fauxmarchy supplies a separate Omarchy computer for an agent. Use the host CLI t
 ## Discover the environment
 
 1. Establish whether the current shell is on the host or inside an existing guest. Do not assume a guest has the host management CLI; use the guest's own tools for work inside it.
-2. On the host, locate `fauxmarchy` with `command -v fauxmarchy`. If absent, locate the existing checkout and its `./fauxmarchy` wrapper; do not install or rebuild the image merely to obtain CLI access.
+2. On the host, locate `fauxmarchy` with `command -v fauxmarchy`. The default launcher is `~/.local/bin/fauxmarchy`, the installation is `~/.local/share/fauxmarchy/`, and the Codex Skill is `~/.agents/skills/fauxmarchy/`. If the launcher is absent, locate the existing checkout and its `./fauxmarchy` wrapper. Existing installations may be elsewhere; do not install a duplicate, relocate existing state, or rebuild the image merely to obtain CLI access.
 3. Inspect `fauxmarchy --help`, `fauxmarchy --version` where supported, and `fauxmarchy list --json`. Resolve the intended instance, its actual state, harness, and available ports before acting. Consult `fauxmarchy <command> --help` or `fauxmarchy help <command>` for the installed revision.
 4. Prefer the documentation belonging to the installed checkout: `docs/agent-onboarding.md`, `docs/cli-reference.md`, and `docs/using-fauxmarchy.md`. Read `DEVELOPMENT.md` and `AGENTS.md` before changing Fauxmarchy itself. Use the bundled [operations reference](references/operations.md) for common workflows and source pointers. Installed help and actual behavior govern syntax; the bundled reference is not a promise about every version.
 

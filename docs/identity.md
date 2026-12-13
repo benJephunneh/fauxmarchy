@@ -13,7 +13,9 @@ corresponding source when the license requires it.
 
 - Checkout: `./fauxmarchy` (tracked symlink to `cli/dist/fauxmarchy`).
 - Built bundle: `cli/dist/fauxmarchy.js`; npm package `@fauxmarchy/cli`.
-- Installed command: `fauxmarchy`.
+- Default installation: `~/.local/share/fauxmarchy/`.
+- Installed command: `~/.local/bin/fauxmarchy` (on PATH, `fauxmarchy`).
+- Host-side Codex Skill: `~/.agents/skills/fauxmarchy/`.
 - Host settings: `FAUXMARCHY_` prefix. An explicitly supplied canonical value
   takes precedence over the corresponding `OPEN_COMPUTER_` value.
 
@@ -33,8 +35,10 @@ Inside the guest, `FAUXMARCHY_AGENT_ENV` takes precedence over the legacy
 `OPEN_COMPUTER_AGENT_ENV` override when both are nonempty. Existing guest files
 and default locations are unchanged.
 
-The image and registry locations are not changed by choosing the new spelling.
-Do not supply a different location by accident when upgrading.
+The image and registry locations are not changed by choosing the new spelling
+or by adopting the default installation convention. Do not supply a different
+location by accident when upgrading. See [existing installations and
+relocation](../DEVELOPMENT.md#existing-installations-and-relocation).
 
 ## Deliberately retained legacy names
 

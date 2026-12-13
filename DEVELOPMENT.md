@@ -90,21 +90,33 @@ instance does not necessarily reclaim the corresponding host allocation.
 ## Quick start
 
 ```bash
-git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
-bash scripts/bootstrap.sh           # host checks, CLI dependencies, build the CLI
+mkdir -p "$HOME/.local/share"
+git clone https://github.com/benJephunneh/fauxmarchy.git "$HOME/.local/share/fauxmarchy"
+cd "$HOME/.local/share/fauxmarchy"
+bash scripts/bootstrap.sh           # build the CLI and install the host launcher
 bash scripts/install-skill.sh       # install the bundled host-side agent Skill
-./fauxmarchy image build               # fetches the pinned Omarchy image, then bakes
-./fauxmarchy create myagent      # create overlay, key and home volume (unloaded)
-./fauxmarchy load myagent        # boot it using its saved graphics mode
-open http://localhost:9800          # the agent's desktop, streamed
+./fauxmarchy image build            # fresh installation only: fetch and provision
+./fauxmarchy create myagent -o      # create, load, and open the instance
 ```
 
 See [Getting started](README.md#getting-started) for the agent installation prompt,
 other harnesses, safe Skill updates, and guest authentication. Do not rebuild an
 existing shared image merely to update the host-side Skill.
 
-`bootstrap.sh` exists because `./fauxmarchy` is a symlink into `cli/dist`, which
-is build output: in a fresh clone that symlink dangles until the CLI is built.
+The default installation is `~/.local/share/fauxmarchy/`, with the CLI
+launcher at `~/.local/bin/fauxmarchy` and the host Codex Skill at
+`~/.agents/skills/fauxmarchy/`. Bootstrap builds the CLI because
+`./fauxmarchy` is a symlink into `cli/dist` and dangles in a fresh clone.
+At the default installation directory, bootstrap also installs the
+user-level launcher. From another checkout, bootstrap builds without
+changing the host launcher. Use `bash scripts/install-launcher.sh` to
+register a custom checkout deliberately. The installer accepts an
+existing matching symlink and refuses any different launcher.
+
+A source checkout used for development need not reside at the default
+installation path. The CLI's runtime root remains its actual checkout;
+the base, kernel, and instance storage defaults remain relative to
+that root, with existing environment overrides honored.
 
 If it runs, the result is meant to be **this** desktop, not stock Omarchy: floating
 windows with a bottom bar, the workstation's key repeat, the version pin, the
@@ -134,6 +146,27 @@ guest than the one that works. Updating Omarchy is therefore an edit to
 The image itself is never committed: `.gitignore` covers `master/base_image/*.qcow2`
 and the keypair beside it. A clone downloads Omarchy on first run rather than
 carrying 4 GB through git.
+
+## Existing installations and relocation
+
+The installation conventions do not migrate existing checkouts or their
+instances. A checkout may contain the shared QCOW2 image, system overlays,
+home volumes, SSH keys, and registry records. Registry records and disk
+backing chains can contain absolute paths. Do not move the checkout,
+repoint the launcher, or change storage overrides as an ordinary update.
+
+For a deliberate relocation, first resolve the actual installation and
+storage paths (including external home volumes), stop every affected
+instance and any image-maintenance process, and preserve the original
+data and backing image. Reconcile absolute registry paths, QCOW2 backing
+chains, the base identity, the host launcher, and any plugin or service
+references. Verify that the same instances and home volumes are available
+and boot correctly before retiring the old installation. Do not rebase
+against a newly built image, copy authentication files into new guests,
+or change the base identity guard to make a relocation appear successful.
+
+No automatic relocation is provided by bootstrap or the launcher and
+Skill installers.
 
 ## How a guest is put together
 

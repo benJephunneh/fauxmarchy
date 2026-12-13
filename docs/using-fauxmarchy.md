@@ -17,8 +17,8 @@ own persistent home volume. Creating an instance does not load it; `-l`
 loads it, and `-o` loads it and opens its interface. Closing the interface
 does not unload the instance.
 
-The examples use `fauxmarchy` on the host; use `./fauxmarchy` from the checkout
-if the command is not on your PATH. The default harness is Codex, but
+The examples use `fauxmarchy` on the host; if it is not on your PATH, use
+`~/.local/bin/fauxmarchy` or `./fauxmarchy` from the existing checkout. The default harness is Codex, but
 `--harness native`, `--harness pi`, and `--harness hermes` are also
 available. The native option uses the agent configured within the guest's
 Omarchy installation, not the host's. Authenticate the chosen harness

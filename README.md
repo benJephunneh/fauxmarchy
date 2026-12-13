@@ -44,12 +44,23 @@ about 30 GiB of free host disk space as a planning estimate. See
 [disk space](DEVELOPMENT.md#disk-space) for capacities, additional instances,
 and temporary storage requirements.
 
+### Installation locations
+
+| Location | Purpose |
+| --- | --- |
+| `~/.local/share/fauxmarchy/` | Installation checkout, shared image, and instance storage by default |
+| `~/.local/bin/fauxmarchy` | Host CLI launcher |
+| `~/.agents/skills/fauxmarchy/` | Host-side Codex Skill |
+
+These are the defaults for a new user-level installation. Existing
+installations and explicit storage overrides remain valid.
+
 ### Install with an agent
 
 Give the following prompt to Codex or another agent with shell access to the
 host computer.
 
-> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Then install the bundled Skill on the host for use in future sessions.
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Use the default locations for a new installation. Then install the bundled Skill on the host for use in future sessions.
 >
 > Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
 >
@@ -57,20 +68,32 @@ host computer.
 
 ### Install manually
 
+If Fauxmarchy is already installed, locate that installation and inspect its
+instances and image state before making changes. Do not create a second
+installation or move existing state merely to adopt the default paths.
+See [existing installations](DEVELOPMENT.md#existing-installations-and-relocation).
+
 On a fresh installation:
 
 ```bash
-git clone https://github.com/benJephunneh/fauxmarchy.git
-cd fauxmarchy
+mkdir -p "$HOME/.local/share"
+git clone https://github.com/benJephunneh/fauxmarchy.git "$HOME/.local/share/fauxmarchy"
+cd "$HOME/.local/share/fauxmarchy"
 bash scripts/bootstrap.sh
 bash scripts/install-skill.sh
 ./fauxmarchy image build
 ./fauxmarchy create dev -o
 ```
 
-If Fauxmarchy is already installed, inspect its instances and image state
-before making changes. Reuse the prepared image rather than rebuild it
-merely to install the Skill or create another instance.
+Bootstrap builds the CLI and installs the host launcher at
+`~/.local/bin/fauxmarchy` when run from the default installation.
+Use `fauxmarchy` from any working directory if `~/.local/bin` is on
+your PATH, or invoke the launcher by its full path. Bootstrap leaves
+the launcher unchanged in other checkouts; run
+`bash scripts/install-launcher.sh` explicitly to use a custom checkout.
+The launcher installer refuses to replace a different existing launcher.
+Reuse a prepared image rather than rebuild it merely to install the
+Skill or create another instance.
 
 The bundled [Fauxmarchy Skill](skills/fauxmarchy/SKILL.md) teaches the
 host-side agent to operate the installed product. The installer copies
@@ -90,7 +113,7 @@ change.
 For Codex, a fresh guest has its own login. Open the instance, use
 **Config > Log in to Codex**, and complete authentication before assigning
 work to the guest agent. The host agent can verify the guest login with
-`./fauxmarchy ssh dev 'codex login status'`.
+`fauxmarchy ssh dev 'codex login status'`.
 
 ## Documentation
 

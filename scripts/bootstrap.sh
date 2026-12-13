@@ -1,5 +1,6 @@
 #!/bin/bash
-# One-time setup for a fresh clone: build the CLI that everything else calls.
+# Set up a fresh clone and build the CLI. Install the user-level launcher from
+# the conventional installation directory; leave development checkouts alone.
 #
 # `./fauxmarchy` is a tracked symlink into cli/dist, and cli/dist is build
 # output, so in a new clone the command is a dangling link. This builds it and
@@ -43,8 +44,19 @@ say "=== Building the CLI ==="
 chmod +x cli/dist/open-computer
 chmod +x cli/dist/fauxmarchy
 
+if [[ "$root" -ef "$HOME/.local/share/fauxmarchy" ]]; then
+  say ""
+  say "=== Installing the host launcher ==="
+  bash scripts/install-launcher.sh
+else
+  say ""
+  say "Nonstandard checkout; the existing host launcher is unchanged."
+  say "To use this checkout as your installation, run bash scripts/install-launcher.sh."
+fi
+
 say ""
 say "Ready. Next:"
-say "  ./fauxmarchy image build  # fetch the pinned Omarchy image, provision, bake"
+say "  bash scripts/install-skill.sh  # install the host-side Skill"
+say "  ./fauxmarchy image build  # fetch and provision the image for a fresh installation only"
 say "  ./fauxmarchy create myagent -o"
 say "  ./fauxmarchy --help"
