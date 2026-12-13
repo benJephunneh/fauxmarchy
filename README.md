@@ -49,7 +49,7 @@ and temporary storage requirements.
 Give the following prompt to Codex or another agent with shell access to the
 host computer.
 
-> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Install its bundled Skill for the agent harness you are using, so you can operate Fauxmarchy in future sessions.
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Then install the bundled Skill on the host for use in future sessions.
 >
 > Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
 >
