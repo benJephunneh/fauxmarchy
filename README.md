@@ -44,13 +44,53 @@ about 30 GiB of free host disk space as a planning estimate. See
 [disk space](DEVELOPMENT.md#disk-space) for capacities, additional instances,
 and temporary storage requirements.
 
+### Install with an agent
+
+Give the following prompt to Codex or another agent with shell access to the
+host computer.
+
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Install its bundled Skill for the agent harness you are using, so you can operate Fauxmarchy in future sessions.
+>
+> Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
+>
+> Preserve any existing Fauxmarchy instances and personal data. Tell me when the first instance is ready to use.
+
+### Install manually
+
+On a fresh installation:
+
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy.git
 cd fauxmarchy
 bash scripts/bootstrap.sh
+bash scripts/install-skill.sh
 ./fauxmarchy image build
 ./fauxmarchy create dev -o
 ```
+
+If Fauxmarchy is already installed, inspect its instances and image state
+before making changes. Reuse the prepared image rather than rebuild it
+merely to install the Skill or create another instance.
+
+The bundled [Fauxmarchy Skill](skills/fauxmarchy/SKILL.md) teaches the
+host-side agent to operate the installed product. The installer copies
+the complete Skill to `~/.agents/skills/fauxmarchy` for Codex. For another
+harness that supports Agent Skills, supply its documented user-level
+Skills directory to `bash scripts/install-skill.sh DIRECTORY`.
+Run the installer as the user who runs the host agent, without sudo.
+Use a new agent session to verify discovery. The Skill belongs to the
+host; it does not authenticate the separate agent inside a guest.
+
+The installer is safe to repeat with an identical Skill. If an existing
+copy differs, it refuses to overwrite it: review and preserve that copy
+outside the active Skills directory before installing the revised version.
+Reinstall the reviewed Skill after updating Fauxmarchy when its contents
+change.
+
+For Codex, a fresh guest has its own login. Open the instance, use
+**Config > Log in to Codex**, and complete authentication before assigning
+work to the guest agent. The host agent can verify the guest login with
+`./fauxmarchy ssh dev 'codex login status'`.
 
 ## Documentation
 

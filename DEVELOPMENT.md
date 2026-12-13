@@ -92,11 +92,16 @@ instance does not necessarily reclaim the corresponding host allocation.
 ```bash
 git clone https://github.com/benJephunneh/fauxmarchy && cd fauxmarchy
 bash scripts/bootstrap.sh           # host checks, CLI dependencies, build the CLI
+bash scripts/install-skill.sh       # install the bundled host-side agent Skill
 ./fauxmarchy image build               # fetches the pinned Omarchy image, then bakes
 ./fauxmarchy create myagent      # create overlay, key and home volume (unloaded)
 ./fauxmarchy load myagent        # boot it using its saved graphics mode
 open http://localhost:9800          # the agent's desktop, streamed
 ```
+
+See [Getting started](README.md#getting-started) for the agent installation prompt,
+other harnesses, safe Skill updates, and guest authentication. Do not rebuild an
+existing shared image merely to update the host-side Skill.
 
 `bootstrap.sh` exists because `./fauxmarchy` is a symlink into `cli/dist`, which
 is build output: in a fresh clone that symlink dangles until the CLI is built.
