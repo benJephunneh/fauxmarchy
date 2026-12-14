@@ -50,7 +50,7 @@ and temporary storage requirements.
 | --- | --- |
 | `~/.local/share/fauxmarchy/` | Installed product, shared image, and instance storage by default |
 | `~/.local/bin/fauxmarchy` | Host CLI launcher |
-| `~/.agents/skills/fauxmarchy/` | Host-side Codex Skill |
+| Host harness's user-level Skills directory (fallback: `~/.agents/skills/`) | Host-side Fauxmarchy Skill |
 
 Clone the source repository wherever you keep your Git repositories.
 The installer builds an independent product in the default installation
@@ -63,7 +63,7 @@ storage overrides remain valid.
 Give the following prompt to Codex or another agent with shell access to the
 host computer.
 
-> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Keep the source repository wherever I normally keep Git repositories; install the product in its default location. Then install the bundled Skill on the host for use in future sessions.
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Keep the source repository wherever I normally keep Git repositories; install the product in its default location. Install the bundled Skill in the host harness's default user-level Skills directory. If the harness specifies none, use `~/.agents/skills/`. Verify that the Skill is discoverable in a new session.
 >
 > Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
 >
@@ -82,6 +82,7 @@ On a fresh installation, from the directory where you keep source repositories:
 git clone https://github.com/benJephunneh/fauxmarchy.git
 cd fauxmarchy
 bash scripts/install.sh
+# Pass your host harness's Skills directory; omit the argument for the fallback.
 bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh"
 "$HOME/.local/bin/fauxmarchy" image build
 "$HOME/.local/bin/fauxmarchy" create dev -o
@@ -104,13 +105,18 @@ Reuse a prepared image rather than rebuild it merely to install the
 Skill or create another instance.
 
 The bundled [Fauxmarchy Skill](skills/fauxmarchy/SKILL.md) teaches the
-host-side agent to operate the installed product. The installer copies
-the complete Skill to `~/.agents/skills/fauxmarchy` for Codex. For another
-harness that supports Agent Skills, supply its documented user-level
-Skills directory to
+host-side agent to operate the installed product. Install the complete
+Skill in the host harness's designated user-level Skills directory,
+including any configured override. Pass that parent directory to
 `bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh" DIRECTORY`.
-Run the installer as the user who runs the host agent, without sudo.
-Use a new agent session to verify discovery. The Skill belongs to the
+Create the designated directory if it does not yet exist. With no
+argument, the script falls back to `~/.agents/skills/` (also the
+documented user-level directory for current Codex versions). Use the
+fallback only when no harness-specific location is specified. Run the
+installer as the user who runs the host agent, without sudo. Verify
+discovery in a new session outside the Fauxmarchy source repository;
+if discovery fails, resolve the harness's actual Skills location rather
+than install duplicate copies. The Skill belongs to the
 host; it does not authenticate the separate agent inside a guest.
 
 The installer is safe to repeat with an identical Skill. If an existing

@@ -28,8 +28,9 @@ fauxmarchy list --json
 ```
 
 The default installation is `~/.local/share/fauxmarchy/`; its host launcher
-is `~/.local/bin/fauxmarchy`, and its Codex Skill is
-`~/.agents/skills/fauxmarchy/`. If the command is not on PATH, try the
+is `~/.local/bin/fauxmarchy`, and its Skill is installed in
+the host harness's user-level Skills directory, falling back to
+`~/.agents/skills/fauxmarchy/` when none is specified. If the command is not on PATH, try the
 installed launcher by its full path. Resolve the actual installation before
 using it: existing installations may be elsewhere. If no launcher exists,
 locate the installed tree or legacy checkout and use its `./fauxmarchy`.

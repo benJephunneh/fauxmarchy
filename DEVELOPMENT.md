@@ -94,6 +94,7 @@ instance does not necessarily reclaim the corresponding host allocation.
 git clone https://github.com/benJephunneh/fauxmarchy.git
 cd fauxmarchy
 bash scripts/install.sh
+# Pass your host harness's Skills directory; omit the argument for the fallback.
 bash "$HOME/.local/share/fauxmarchy/scripts/install-skill.sh"
 "$HOME/.local/bin/fauxmarchy" image build
 "$HOME/.local/bin/fauxmarchy" create myagent -o
@@ -106,8 +107,10 @@ existing shared image merely to update the host-side Skill.
 The source repository and installed product are separate. Clone the source
 wherever you keep repositories. The default installed product is
 `~/.local/share/fauxmarchy/`, with its CLI launcher at
-`~/.local/bin/fauxmarchy` and host Codex Skill at
-`~/.agents/skills/fauxmarchy/`.
+`~/.local/bin/fauxmarchy` and host Skill in the harness's designated user-level Skills directory
+(falling back to `~/.agents/skills/fauxmarchy/` when none is specified).
+See [Getting started](README.md#getting-started) for the installation
+and discovery procedure.
 
 `scripts/install.sh` exports the selected source commit without Git
 history or uncommitted files, builds in a staging directory beside the

@@ -15,7 +15,7 @@ corresponding source when the license requires it.
 - Built bundle: `cli/dist/fauxmarchy.js`; npm package `@fauxmarchy/cli`.
 - Default installation: `~/.local/share/fauxmarchy/`, independent of the source Git repository.
 - Installed command: `~/.local/bin/fauxmarchy` (on PATH, `fauxmarchy`).
-- Host-side Codex Skill: `~/.agents/skills/fauxmarchy/`.
+- Host-side Skill: `fauxmarchy/` under the host harness's user-level Skills directory, with `~/.agents/skills/` as the fallback.
 - Host settings: `FAUXMARCHY_` prefix. An explicitly supplied canonical value
   takes precedence over the corresponding `OPEN_COMPUTER_` value.
 
