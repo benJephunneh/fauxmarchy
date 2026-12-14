@@ -63,7 +63,7 @@ storage overrides remain valid.
 Give the following prompt to Codex or another agent with shell access to the
 host computer.
 
-> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Keep the source repository wherever I normally keep Git repositories; install the product in its default location. Install the bundled Skill in the host harness's default user-level Skills directory. If the harness specifies none, use `~/.agents/skills/`. Verify that the Skill is discoverable in a new session.
+> Retrieve Fauxmarchy from https://github.com/benJephunneh/fauxmarchy and install it on this computer, following the repository's installation instructions. Keep the source repository wherever I normally keep Git repositories; install the product in its default location. Install the Skill.
 >
 > Verify the installation and create a first instance. Open it for me, and if its agent requires authentication, ask me to log in before attempting to use that agent.
 >
