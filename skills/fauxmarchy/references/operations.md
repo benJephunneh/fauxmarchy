@@ -13,7 +13,7 @@ Commands below use the documented revised CLI. Substitute a resolved instance na
 | Create a separate computer | `fauxmarchy create NAME --load --harness codex` | New instance and fresh home; load it. Omit `--load` for an unloaded instance. Check syntax with installed help. |
 | Start existing computer | `fauxmarchy load NAME` | Load with saved graphics mode. |
 | Show desktop | `fauxmarchy open NAME` | Open or focus viewer, loading if necessary. |
-| Execute guest shell command | `fauxmarchy ssh NAME 'command -v codex'` | Run as the guest user, not on the host. Inspect exit/result. |
+| Execute a justified direct guest shell command | `fauxmarchy ssh NAME 'command -v codex'` | Run as the guest user, not on the host. Inspect exit/result. Not the default for delegated work. |
 | Inspect harness | `fauxmarchy harness NAME` | Show configured harness. |
 | Inspect storage | `fauxmarchy usage NAME` | Guest home capacity/use. |
 | Gracefully stop | `fauxmarchy unload NAME` | Preserve state; verify shutdown. |
@@ -22,9 +22,11 @@ Create/load/open/unload are distinct. `create NAME -o` creates, loads and opens;
 
 The host registry is an entry point, not conclusive proof of life. Corroborate unresolved state with the exact QEMU process, disk paths/locks, recorded ports and guest reachability. A failed service ping does not prove the VM stopped. Never delete PID files or start another writer on a locked disk to bypass an unknown state. For supported recovery, consult the installed repository and CLI.
 
-## Actual harness tests
+## Delegate work and test the actual harness
 
-For a clean installation proof, create a dedicated guest, install the package through its intended mechanism, and run the requested workflow outside its development checkout. To test agent behavior rather than application internals, observe the actual guest harness.
+The host coordinates; the guest executes substantive guest work. For example, relay "Install the plugin from the supplied package and exercise its ordinary workflow" to the selected guest harness rather than running the installation commands through SSH. A host-side readiness check or independent inspection of the resulting installation is appropriate. If guest work fails, relay the finding and desired correction before taking over. Follow the direct-intervention exceptions in SKILL.md.
+
+For a clean installation proof, create a dedicated guest, delegate installation through the intended package mechanism, and run the requested workflow outside its development checkout. Use an independent fresh guest session if testing discovery or unaided operation; avoid carrying development instructions into the acceptance stimulus.
 
 Check Codex login status as the guest service user:
 
@@ -49,7 +51,7 @@ Fauxmarchy forwards each guest's interface service to a host-local port. Resolve
 | `GET /api/v1/sessions/:id/messages` | Retrieve the intended session's messages |
 | `WS /ws/events` | Observe turn and tool events |
 
-Use the installed `docs/API.md` and `services/interface-service/routes/api.js` for exact request and response shapes. A typical test sequence: verify ping and status, resolve the intended session, start a fresh session only when appropriate, submit the minimal test prompt, follow the actual harness's terminal result, and verify the requested effect separately. Inspect only relevant new session data; message and event streams can contain sensitive information. Do not expose these endpoints beyond the existing local forwarding boundary.
+Use the installed `docs/API.md` and `services/interface-service/routes/api.js` for exact request and response shapes. For ordinary delegated work: verify ping and status, resolve the intended session, start a fresh session only when appropriate, submit the user's handoff or an outcome-oriented task prompt, follow the actual harness's terminal result, relay follow-up work as needed, and verify the requested effect separately. For acceptance of agent behavior, use the minimal test prompt in an appropriately independent session. Inspect only relevant new session data; message and event streams can contain sensitive information. Do not expose these endpoints beyond the existing local forwarding boundary.
 
 For a Skill test, install the Skill for the user/harness that will actually run the test, start a new session, and give only the natural-language task. Check actual discovery and invocation; do not tell the test agent the implementation command in the prompt. Test the specific effect independently.
 

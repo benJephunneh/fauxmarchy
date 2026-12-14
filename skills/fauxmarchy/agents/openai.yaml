@@ -1,4 +1,4 @@
 interface:
   display_name: "Fauxmarchy"
-  short_description: "Operate and test agents in independent Omarchy instances."
-  default_prompt: "Use Fauxmarchy to operate the intended agent environment and verify the requested result."
+  short_description: "Delegate work to agents in independent Omarchy instances."
+  default_prompt: "Use Fauxmarchy to relay the task to the intended guest agent and verify the requested result."
